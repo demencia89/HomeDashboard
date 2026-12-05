@@ -1,3 +1,4 @@
+import type { ReleaseImage } from '../../src/types/release-install';
 import type { ExternalApp } from '../../src/types/external-apps';
 
 export type AuthMethod = 'password' | 'privateKey';
@@ -50,6 +51,7 @@ export interface AppVersionInfo {
 }
 
 export interface AppUpdateInfo {
+  image?: ReleaseImage;
   enabled: boolean;
   available: boolean;
   latestVersion?: string;
@@ -79,6 +81,7 @@ export interface ServerProfile {
 
 export interface SystemMetrics {
   online: boolean;
+  canWake?: boolean;
   cpuUsage: number;
   uptimeSeconds: number;
   memory: { total: number; used: number; free: number };

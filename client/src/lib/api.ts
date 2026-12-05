@@ -85,17 +85,34 @@ export async function getContainerLogs(serverId: string, containerId: string): P
   return typeof body?.logs === 'string' ? body.logs : '';
 }
 
-export async function updateContainerImage(serverId: string, containerId: string, expectedImage?: string): Promise<{
-  status: 'available' | 'current' | 'updated'; image: string; imageId: string;
-}> {
-  const response = await fetch('/api/servers/' + encodeURIComponent(serverId) + '/containers/' + encodeURIComponent(containerId) + '/image-update', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ expectedImage }),
-  });
+export interface ContainerImageResult {
+  status: 'available' | 'current' | 'updated';
+  image: string;
+  imageId: string;
+}
+
+function imageUpdateUrl(serverId: string, containerId: string) {
+  return '/api/servers/' + encodeURIComponent(serverId) + '/containers/' + encodeURIComponent(containerId) + '/image-update';
+}
+
+async function imageResult(response: Response): Promise<ContainerImageResult> {
   const result = await response.json().catch(() => undefined);
   if (!response.ok || !result) throw new Error(result?.message ?? 'Unable to update the container image.');
   return result;
+}
+
+export async function updateContainerImage(serverId: string, containerId: string, expectedImage?: string, requestId?: string) {
+  return imageResult(await fetch(imageUpdateUrl(serverId, containerId), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedImage, requestId }),
+  }));
+}
+
+export async function readImageUpdateResult(serverId: string, containerId: string, requestId: string) {
+  const response = await fetch(imageUpdateUrl(serverId, containerId) + '/' + encodeURIComponent(requestId), { cache: 'no-store' });
+  if (response.status >= 500) throw new TypeError('Update status is temporarily unavailable.');
+  return imageResult(response);
 }
 
 export async function getContainerCompose(serverId: string, containerId: string): Promise<DockerComposeFileResponse> {
@@ -309,6 +326,7 @@ function normalizeAppVersionInfo(body: AppVersionInfo | { message?: string } | u
     update: {
       enabled: update?.enabled === true,
       available: update?.available === true,
+      image: update?.image,
       latestVersion: typeof update?.latestVersion === 'string' && update.latestVersion.trim() ? update.latestVersion : undefined,
       releaseUrl: typeof update?.releaseUrl === 'string' && update.releaseUrl.trim() ? update.releaseUrl : '#',
       checkedAt: typeof update?.checkedAt === 'string' && update.checkedAt.trim() ? update.checkedAt : undefined,

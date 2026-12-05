@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { testConnection } from '../services/connectionTestService.js';
+import { hasWakeSwitch, isWakeTargetUnreachable, sendWakeRequest } from '../services/wakeService.js';
 import type { JsonStore } from '../storage/json-store.js';
 import type { KeyStore } from '../storage/key-store.js';
 import { ServerNotFoundError } from '../services/sshConnection.js';
@@ -88,6 +89,24 @@ export const serverRoutes: FastifyPluginAsync<ServerRoutesOptions> = async (fast
         latencyMs: 0,
         error: publicErrorMessage(error, { fallback: 'Connection test failed.' }),
       });
+    }
+  });
+
+  fastify.post<{ Params: { id: string } }>('/api/servers/:id/wake', async (request, reply) => {
+    const { id } = request.params;
+    const profile = hasWakeSwitch(id) && (await store.listServers()).find((server) => server.id === id);
+    if (!profile) {
+      return reply.code(404).send({ message: 'Wake is unavailable for this server.' });
+    }
+    if (!(await isWakeTargetUnreachable(profile))) {
+      return reply.code(409).send({ message: 'Could not confirm this server is unreachable.' });
+    }
+    try {
+      await sendWakeRequest();
+      return reply.code(204).send();
+    } catch (error) {
+      logRouteError(request.log, 'Wake request failed', { serverId: id, error: redactedError(error) });
+      return reply.code(502).send({ message: 'The wake switch did not confirm the request.' });
     }
   });
 

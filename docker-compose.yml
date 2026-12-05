@@ -11,6 +11,8 @@ services:
       HOST: ${HOST:-0.0.0.0}
       PORT: ${PORT:-3000}
       CONFIG_DIR: ${CONFIG_DIR:-/config}
+      WAKE_SERVER_ID: ${WAKE_SERVER_ID:-}
+      WAKE_SWITCH_URL: ${WAKE_SWITCH_URL:-}
       LOCAL_FILE_ROOT: ${LOCAL_FILE_ROOT:-/config/files}
       AUTH_DISABLED: ${AUTH_DISABLED:-false}
       AUTH_USERNAME: ${AUTH_USERNAME:-user}

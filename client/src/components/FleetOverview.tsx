@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, CheckCircle2, Clock, ExternalLink, HardDrive, Network, RefreshCw, Thermometer, X, XCircle } from 'lucide-react';
+import { ArrowDown, ArrowUp, CheckCircle2, Clock, ExternalLink, HardDrive, Network, Power, RefreshCw, Thermometer, X, XCircle } from 'lucide-react';
 import type { FleetMetricMode, RefreshRate, ServerProfile, SystemMetrics, TemperatureReading, TemperatureSnapshot } from '../types';
 import { findDiskByMount } from '../lib/disks';
 import { createDragPreview, type DragPreviewHandle } from '../lib/dragPreview';
@@ -261,6 +261,7 @@ export function FleetOverview({
             server={server}
             index={index}
             metrics={cachedMetrics[server.id]}
+            onRefreshMetrics={onRefreshMetrics}
             metricMode={metricMode}
             defaultDiskMount={defaultDiskMountByServer[server.id]}
             selectedTemperature={temperatureOverrideByServer[server.id]}
@@ -304,6 +305,7 @@ function FleetCard({
   server,
   index,
   metrics,
+  onRefreshMetrics,
   metricMode,
   defaultDiskMount,
   selectedTemperature,
@@ -322,6 +324,7 @@ function FleetCard({
   server: ServerProfile;
   index: number;
   metrics?: SystemMetrics;
+  onRefreshMetrics: (serverIds: string[]) => Promise<void>;
   metricMode: FleetMetricMode;
   defaultDiskMount?: string;
   selectedTemperature?: TemperatureReading;
@@ -342,6 +345,11 @@ function FleetCard({
   const selectedDisk = findDiskByMount(onlineMetrics?.disk ?? [], defaultDiskMount) ?? onlineMetrics?.disk[0];
   const diskPercentage = selectedDisk?.percentage ?? 0;
   const onlineState = metrics?.online === true ? 'online' : metrics?.online === false ? 'offline' : 'unknown';
+  const showWake = onlineState === 'offline' && metrics?.canWake === true;
+  const [wakeError, setWakeError] = useState('');
+  useEffect(() => {
+    if (!showWake) setWakeError('');
+  }, [showWake]);
   const diskIo = onlineMetrics?.diskIo;
   const network = onlineMetrics?.network;
   const displayedTemperature = onlineMetrics ? selectedTemperature ?? onlineMetrics.temperature : undefined;
@@ -378,10 +386,14 @@ function FleetCard({
           <small>{server.username}@{server.host}:{server.port}</small>
         </div>
         <span className="fleet-card-meta">
-          <span className="fleet-uptime" title="Uptime">
-            <Clock size={13} />
-            <span>{formatUptime(onlineMetrics?.uptimeSeconds)}</span>
-          </span>
+          {showWake ? (
+            <WakeButton server={server} onRefreshMetrics={onRefreshMetrics} onError={setWakeError} />
+          ) : (
+            <span className="fleet-uptime" title="Uptime">
+              <Clock size={13} />
+              <span>{formatUptime(onlineMetrics?.uptimeSeconds)}</span>
+            </span>
+          )}
           <BatteryPill battery={battery} className="fleet-battery-pill" />
           <span className="server-auth">{server.authMethod === 'privateKey' ? 'key' : 'pwd'}</span>
         </span>
@@ -430,7 +442,54 @@ function FleetCard({
         />
       </div>
       {metrics?.error && <span className="fleet-error">{metrics.error}</span>}
+      {showWake && wakeError && <span role="status" className="fleet-error">{wakeError}</span>}
     </article>
+  );
+}
+
+function WakeButton({ server, onRefreshMetrics, onError }: {
+  server: ServerProfile;
+  onRefreshMetrics: (serverIds: string[]) => Promise<void>;
+  onError: (message: string) => void;
+}) {
+  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const label = state === 'sent' ? 'Wake sent' : state === 'sending' ? 'Sending wake request…' : `Power on ${server.alias}`;
+  const Icon = state === 'sent' ? CheckCircle2 : state === 'sending' ? RefreshCw : Power;
+
+  useEffect(() => {
+    if (state !== 'sent') return;
+    const timer = window.setTimeout(() => {
+      void onRefreshMetrics([server.id]);
+      setState('idle');
+    }, 20000);
+    return () => window.clearTimeout(timer);
+  }, [state, server.id, onRefreshMetrics]);
+
+  async function wake(event: React.MouseEvent<HTMLButtonElement>) {
+    event.stopPropagation();
+    onError('');
+    setState('sending');
+    try {
+      const response = await fetch(`/api/servers/${encodeURIComponent(server.id)}/wake`, { method: 'POST' });
+      if (!response.ok) {
+        if (response.status === 409) void onRefreshMetrics([server.id]);
+        const body = await response.json().catch(() => undefined);
+        throw new Error(body?.message ?? 'Unable to send the wake request.');
+      }
+      setState('sent');
+    } catch (cause) {
+      onError(cause instanceof Error ? cause.message : 'Unable to send the wake request.');
+      setState('idle');
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="icon-command fleet-wake" disabled={state !== 'idle'} onClick={wake} aria-label={label} title={label}>
+        <Icon size={16} aria-hidden="true" className={state === 'sending' ? 'spin-icon' : undefined} />
+      </button>
+      <span className="visually-hidden" role="status">{state === 'idle' ? '' : label}</span>
+    </>
   );
 }
 

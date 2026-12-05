@@ -1,0 +1,72 @@
+name: Publish release images
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test native release image
+        env:
+          ARCH: ${{ matrix.arch }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          test "$TAG" = "v$version"
+          ref="homedashboard-release:$TAG"
+          docker build --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.source=https://github.com/demencia89/HomeDashboard" -t "$ref" .
+          test "$(docker image inspect "$ref" -f '{{.Architecture}}')" = "$ARCH"
+          docker run -d --name smoke -e AUTH_DISABLED=true "$ref"
+          trap 'docker rm -fv smoke >/dev/null' EXIT
+          timeout 60 bash -c 'until docker exec smoke node -e "fetch(\"http://127.0.0.1:3000/health\").then(async r=>process.exit(r.ok && (await r.json()).ok ? 0 : 1)).catch(()=>process.exit(1))"; do sleep 1; done'
+          docker save "$ref" | gzip -1 > "homedashboard-linux-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: homedashboard-linux-*.tar.gz
+          compression-level: 0
+          retention-days: 3
+
+  release:
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: images
+      - name: Publish the tested images and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          test -s images/homedashboard-linux-arm64.tar.gz
+          test -s images/homedashboard-linux-amd64.tar.gz
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists. Published assets are never replaced by this workflow." >&2
+            exit 1
+          fi
+          awk -v version="${TAG#v}" '/^## / { if (show) exit; show=($2==version); next } show {print}' CHANGELOG.md > "$RUNNER_TEMP/notes"
+          test -s "$RUNNER_TEMP/notes"
+          gh release create "$TAG" images/*.tar.gz --verify-tag --title "HomeDashboard $TAG" --notes-file "$RUNNER_TEMP/notes"

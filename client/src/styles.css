@@ -1179,6 +1179,14 @@ button:disabled {
   margin-top: auto;
 }
 
+.install-release-notes {
+  max-height: 10rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+
 .update-notice-heading {
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) 28px;
@@ -1700,6 +1708,21 @@ button:disabled {
   max-width: 56px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.fleet-wake {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .fleet-card-stats {

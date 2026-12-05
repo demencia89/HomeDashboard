@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0 - 2026-12-05
+
+- Install official releases from the sidebar on Linux Docker Compose hosts with the optional host updater. Review the release notes and confirm the version. The updater verifies the image checksum, checks startup health, and restores the previous image if startup fails.
+- Download prebuilt ARM64 and x86_64 Docker images from this release.
+- Track concurrent container updates separately and retain progress and dismissals across page reloads. Docker Buildx hosts check registry digests before downloading layers.
+- See the version loaded in the current tab and choose when to reload a newly deployed dashboard.
+- Optionally connect a server profile to a WeMo-compatible wake relay using host configuration.
+
 ## 1.3.0 - 2026-12-05
 
 - Update a running Compose service from its container menu or table row. A progress bar under its name shows the image check and recreation. HomeDashboard asks for confirmation when it finds a new image.

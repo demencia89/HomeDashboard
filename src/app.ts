@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AUTH_DISABLED, AUTH_PASSWORD, AUTH_USERNAME, CORS_ORIGIN, DATABASE_FILE, KEYS_DIR } from './config.js';
+import { installerRoutes } from './routes/api/installer.js';
 import { fileRoutes } from './routes/api/files.js';
 import { systemdRoutes } from './routes/api/systemd.js';
 import { telemetryRoutes } from './routes/api/telemetry.js';
@@ -111,6 +112,7 @@ export async function buildApp() {
   });
   app.delete('/api/app/wallpaper', async () => deleteWallpaper());
   app.get('/api/ws-token', async () => ({ token: webSocketToken }));
+  await app.register(installerRoutes);
   await app.register(serverRoutes, { store, keyStore });
   await app.register(preferenceRoutes, { store });
   await app.register(keyRoutes, { keyStore });

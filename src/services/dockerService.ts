@@ -242,6 +242,7 @@ export interface ImageUpdateResult {
   imageId: string;
 }
 
+const pendingImageChecks = new Map<string, Promise<ImageUpdateResult>>();
 const imageUpdatesInProgress = new Set<string>();
 const imageIdPattern = /^sha256:[a-f0-9]{64}$/;
 
@@ -251,8 +252,25 @@ export async function updateDockerServiceImage(
   assertValidContainerId(containerId);
   if (expectedImage !== undefined && !imageIdPattern.test(expectedImage)) throw new Error('Invalid image confirmation.');
 
+  if (expectedImage !== undefined) return runImageUpdate(store, keyStore, serverId, containerId, expectedImage);
+
+  const key = JSON.stringify([serverId, containerId]);
+  const pending = pendingImageChecks.get(key);
+  if (pending) return pending;
+  const check = runImageUpdate(store, keyStore, serverId, containerId);
+  pendingImageChecks.set(key, check);
+  try {
+    return await check;
+  } finally {
+    pendingImageChecks.delete(key);
+  }
+}
+
+async function runImageUpdate(
+  store: ServerProfileStore, keyStore: KeyStore, serverId: string, containerId: string, expectedImage?: string,
+): Promise<ImageUpdateResult> {
   const target = await resolveSshTarget(store, keyStore, serverId);
-  const run = (command: string) => runDockerShellCommand(target.connectConfig, target.isLocal, command, 5 * 60_000);
+  const run = (command: string, timeoutMs = 60_000) => runDockerShellCommand(target.connectConfig, target.isLocal, command, timeoutMs);
   const labels = (await run(buildDockerComposeMetadataCommand(containerId))).stdout;
   const metadata = parseDockerComposeLabels(labels);
   const paths = resolveComposePaths(metadata);
@@ -269,14 +287,14 @@ export async function updateDockerServiceImage(
     const prelude = `
 set -eu
 cd ${shellQuote(paths.workingDir)}
-if docker info >/dev/null 2>&1; then
+container=${shellQuote(containerId)}
+if docker inspect --format '{{.Id}}' "$container" >/dev/null 2>&1; then
   engine() { docker "$@"; }
 else
   engine() { sudo -n docker "$@"; }
 fi
 compose() { engine compose ${projectArgs} "$@"; }
 service=${shellQuote(service)}
-container=${shellQuote(containerId)}
 `;
     // Read the effective service from the full project, including override files.
     const model = (await run(buildPosixShellCommand(prelude + 'compose config --format json "$service"'))).stdout;
@@ -287,35 +305,55 @@ container=${shellQuote(containerId)}
     }
     const check = `
 image=${shellQuote(image)}
-selected=$(engine inspect --format '{{.Id}}' "$container")
-members=$(compose ps --all --quiet "$service")
-if [ "$members" != "$selected" ] || [ "$(engine inspect --format '{{.State.Status}}' "$selected")" != running ]; then
-  echo inactive; exit 0
+expected=${shellQuote(expectedImage ?? '')}
+check_service() {
+  selected=$(engine inspect --format '{{.Id}}' "$container")
+  members=$(compose ps --all --quiet "$service")
+  if [ "$members" != "$selected" ] || [ "$(engine inspect --format '{{.State.Status}}' "$selected")" != running ]; then
+    echo inactive; exit 0
+  fi
+  deployed=$(engine inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$selected")
+  hash=$(compose config --hash "$service")
+  if ! printf '%s\\n' "$hash" | grep -Fxq "$service $deployed"; then echo drift; exit 0; fi
+  running=$(engine inspect --format '{{.Image}}' "$selected")
+}
+has_digest() {
+  engine image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null |
+    sed 's/.*@//' | grep -Fxq "$2"
+}
+check_service
+if engine buildx version >/dev/null 2>&1; then
+  manifest=$(engine buildx imagetools inspect "$image")
+  digest=$(printf '%s\\n' "$manifest" | sed -n 's/^Digest:[[:space:]]*//p')
+  if ! printf '%s\\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then echo invalid_manifest; exit 0; fi
+  if [ "$running" = "$digest" ] || has_digest "$running" "$digest"; then echo "current $running"; exit 0; fi
+  if [ -z "$expected" ]; then echo "available $digest"; exit 0; fi
+  if [ "$expected" != "$digest" ]; then echo changed; exit 0; fi
+  if ! has_digest "$image" "$digest"; then compose pull --policy always --quiet "$service" >&2; fi
+  candidate=$(engine image inspect --format '{{.Id}}' "$image")
+  if [ "$candidate" != "$digest" ] && ! has_digest "$candidate" "$digest"; then echo changed; exit 0; fi
+else
+  # Compose-only hosts retain the pull-based check and local image ID confirmation.
+  if [ -z "$expected" ]; then compose pull --policy always --quiet "$service" >&2; fi
+  candidate=$(engine image inspect --format '{{.Id}}' "$image")
+  if [ "$running" = "$candidate" ]; then echo "current $candidate"; exit 0; fi
+  if [ -z "$expected" ]; then echo "available $candidate"; exit 0; fi
+  if [ "$expected" != "$candidate" ]; then echo changed; exit 0; fi
 fi
-# Recreating from a modified Compose file would also apply unrelated changes.
-deployed=$(engine inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$selected")
-hash=$(compose config --hash "$service")
-if ! printf '%s\\n' "$hash" | grep -Fxq "$service $deployed"; then echo drift; exit 0; fi
-running=$(engine inspect --format '{{.Image}}' "$selected")
-`;
-    const operation = expectedImage === undefined
-      ? 'compose pull --policy always --quiet "$service" >&2'
-      : '';
-    const apply = expectedImage === undefined ? 'echo "available $candidate"' : `
-if [ "$candidate" != ${shellQuote(expectedImage)} ]; then echo changed; exit 0; fi
+check_service
+if [ "$running" = "$candidate" ]; then echo "current $candidate"; exit 0; fi
 compose up -d --no-deps --no-build --pull never --force-recreate "$service" >&2
 replacement=$(compose ps --quiet "$service")
 if [ -z "$replacement" ] || [ "$(engine inspect --format '{{.Image}}' "$replacement")" != "$candidate" ]; then
   echo unverified; exit 0
 fi
 echo "updated $candidate"`;
-    const output = (await run(buildPosixShellCommand(prelude + check + '\n' + operation + `
-candidate=$(engine image inspect --format '{{.Id}}' "$image")
-if [ "$running" = "$candidate" ]; then echo "current $candidate"; exit 0; fi
-` + apply))).stdout.trim();
+    const timeout = expectedImage === undefined ? 5 * 60_000 : 30 * 60_000;
+    const output = (await run(buildPosixShellCommand(prelude + check), timeout)).stdout.trim();
     const [status, imageId] = output.split(/\s+/);
     if (status === 'inactive') throw new Error('Select a running, single-container Compose service and try again.');
     if (status === 'drift') throw new Error('The Compose configuration has changed since deployment. Review it in Settings first.');
+    if (status === 'invalid_manifest') throw new Error('The registry did not return a valid image digest.');
     if (status === 'changed') throw new Error('The image changed after the update check. Check again to review it.');
     if (status === 'unverified') throw new Error('Compose finished, but the replacement could not be verified. Check the service logs.');
     if (!imageIdPattern.test(imageId) || (status !== 'current' && status !== 'available' && status !== 'updated')) {

@@ -1,0 +1,23 @@
+[Unit]
+Description=Install official HomeDashboard releases
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/homedashboard-updater
+ExecStart=/usr/bin/python3 /usr/local/lib/homedashboard/updater.py
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=homedashboard-updater
+RuntimeDirectoryPreserve=yes
+StateDirectory=homedashboard-updater
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

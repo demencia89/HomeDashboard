@@ -31,6 +31,7 @@ import type { ActiveView, AppPreferences, AppTheme, AppVersionInfo, AppWallpaper
 import { buildPayload, controlContainer, fetchAppVersion, fetchAppWallpaper, killProcess, saveAppWallpaper } from './lib/api';
 import { isActiveView, mergeMetricsSnapshot, normalizeServerOrder, orderServers, parseMetricsStreamMessage, viewTransitionName, viewUsesMetrics } from './lib/appState';
 import { removeRecordKey } from './lib/records';
+import { reconcileWarnings, resumeContainerUpdates } from './lib/containerSession';
 import { readSessionRecord, writeSessionRecord } from './lib/storage';
 import {
   APP_THEME_LABELS,
@@ -44,6 +45,8 @@ import {
 } from './lib/preferences';
 import { runLayoutTransition } from './lib/viewTransition';
 import { buildWebSocketUrl } from './lib/websocket';
+import { ReleaseInstaller } from './components/ReleaseInstaller';
+import { loadedDashboard, useDashboardBuild } from './lib/dashboardBuild';
 import { registerServiceWorker } from './lib/pwa';
 import { AllContainersPanel, ContainersPanel } from './components/ContainersPanel';
 import { FilesPanel } from './components/FilesPanel';
@@ -89,6 +92,7 @@ function App() {
   const [preferences, setPreferences] = useState<AppPreferences>(() => defaultAppPreferences());
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   const [appVersion, setAppVersion] = useState<AppVersionInfo | undefined>();
+  const { check: checkDashboardBuild, changed: changedBuild, ready: readyBuild, dismiss: dismissBuild, showDismissed } = useDashboardBuild();
   const [checkingForUpdates, setCheckingForUpdates] = useState(false);
   const [appWallpaper, setAppWallpaper] = useState<AppWallpaperInfo>({ exists: false });
   const [wallpaperUploading, setWallpaperUploading] = useState(false);
@@ -217,21 +221,34 @@ function App() {
     }
   }, []);
 
-  const checkForUpdates = useCallback(async () => {
+  useEffect(() => {
+    resumeContainerUpdates();
+    const timer = window.setInterval(resumeContainerUpdates, 15_000);
+    window.addEventListener('online', resumeContainerUpdates);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', resumeContainerUpdates);
+    };
+  }, []);
+
+  const checkForUpdates = useCallback(async (refresh = true) => {
     setCheckingForUpdates(true);
+    void checkDashboardBuild();
 
     try {
-      setAppVersion(await fetchAppVersion({ refresh: true }));
+      setAppVersion(await fetchAppVersion({ refresh }));
     } catch (error) {
       setAppVersion(undefined);
       setMessage(error instanceof Error ? error.message : 'Unable to check for updates.');
     } finally {
       setCheckingForUpdates(false);
     }
-  }, []);
+  }, [checkDashboardBuild]);
+
+  const onReleaseInstalled = useCallback(() => { void checkForUpdates(false); }, [checkForUpdates]);
 
   useEffect(() => {
-    void checkForUpdates();
+    void checkForUpdates(false);
   }, [checkForUpdates]);
 
   useEffect(() => {
@@ -304,6 +321,7 @@ function App() {
   }, [loadServers]);
 
   useEffect(() => {
+    reconcileWarnings(metricsByServer);
     writeSessionRecord(METRICS_SESSION_KEY, metricsByServer);
   }, [metricsByServer]);
 
@@ -744,6 +762,16 @@ function App() {
           })}
         </nav>
         <div className="sidebar-bottom">
+          {readyBuild && (
+            <section className="update-notice" aria-live="polite" aria-label="Dashboard ready to reload">
+              <div className="update-notice-heading">
+                <span className="update-notice-icon"><RefreshCw size={15} /></span>
+                <div><strong>{readyBuild.version && readyBuild.version !== loadedDashboard?.version ? `Version ${readyBuild.version} is ready` : 'Updated dashboard is ready'}</strong></div>
+                <button type="button" className="update-dismiss" title="Dismiss reload notice" aria-label="Dismiss reload notice" onClick={dismissBuild}><X size={14} /></button>
+              </div>
+              <button type="button" className="update-action" onClick={() => window.location.reload()}><RefreshCw size={15} /> Reload dashboard</button>
+            </section>
+          )}
           <UpdateNotice
             versionInfo={appVersion}
             dismissedVersion={dismissedUpdateVersion}
@@ -752,7 +780,8 @@ function App() {
               setDismissedUpdateVersion(version);
             }}
           />
-          <AppVersionFooter versionInfo={appVersion} checking={checkingForUpdates} onCheckUpdates={() => void checkForUpdates()} />
+          <ReleaseInstaller image={dismissedUpdateVersion === appVersion?.update.latestVersion ? undefined : appVersion?.update.image} onInstalled={onReleaseInstalled} />
+          <AppVersionFooter revision={changedBuild ? undefined : appVersion?.revision} checking={checkingForUpdates} onCheckUpdates={() => { showDismissed(); void checkForUpdates(); }} />
         </div>
       </aside>
 
@@ -979,7 +1008,7 @@ function UpdateNotice({
       <div className="update-notice-heading">
         <span className="update-notice-icon"><BellRing size={15} /></span>
         <div>
-          <strong>Update available</strong>
+          <strong>Release available</strong>
           <span>{currentVersion} to {latestVersion}</span>
         </div>
         <button type="button" className="update-dismiss" title="Dismiss update" aria-label="Dismiss update" onClick={() => onDismiss(latestVersion)}>
@@ -994,20 +1023,18 @@ function UpdateNotice({
 }
 
 function AppVersionFooter({
-  versionInfo,
+  revision,
   checking,
   onCheckUpdates,
 }: {
-  versionInfo?: AppVersionInfo;
+  revision?: string;
   checking: boolean;
   onCheckUpdates: () => void;
 }) {
-  const revision = versionInfo?.revision ? versionInfo.revision.slice(0, 7) : undefined;
-
   return (
     <div className="app-version">
       <span>Version</span>
-      <strong>{versionInfo?.currentVersion ?? '...'}</strong>
+      <strong>{loadedDashboard?.version ?? '…'}</strong>
       <button
         type="button"
         className="app-version-check"
@@ -1018,7 +1045,7 @@ function AppVersionFooter({
       >
         <RefreshCw size={12} className={checking ? 'spin-icon' : undefined} />
       </button>
-      {revision && <code>{revision}</code>}
+      {revision && <code>{revision.slice(0, 7)}</code>}
     </div>
   );
 }

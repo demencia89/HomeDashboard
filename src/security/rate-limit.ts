@@ -438,6 +438,8 @@ function isExpensiveHttpRoute(request: FastifyRequest): boolean {
   const method = request.method.toUpperCase();
   const pathname = request.url.split('?')[0];
 
+  if (method === 'POST' && pathname === '/api/app/installer') return true;
+
   if (method === 'GET' && pathname === '/api/app/version' && request.url.includes('refresh=true')) {
     return true;
   }
@@ -446,7 +448,7 @@ function isExpensiveHttpRoute(request: FastifyRequest): boolean {
     return false;
   }
 
-  if (method === 'POST' && /^\/api\/servers\/[^/]+\/test$/.test(pathname)) {
+  if (method === 'POST' && /^\/api\/servers\/[^/]+\/(test|wake)$/.test(pathname)) {
     return true;
   }
 

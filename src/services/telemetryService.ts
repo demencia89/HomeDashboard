@@ -11,6 +11,7 @@ const REMOTE_TELEMETRY_TIMEOUT_MS = 15_000;
 
 export interface SystemMetrics {
   online: boolean;
+  canWake?: boolean;
   cpuUsage: number;
   uptimeSeconds: number;
   memory: { total: number; used: number; free: number };

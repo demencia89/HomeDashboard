@@ -163,7 +163,7 @@ Runtime configuration is provided by environment variables:
 - `LOCAL_FILE_ROOT`: root for local file operations, defaults to `/config/files`.
 - `ENCRYPTION_KEY`: optional master secret for stored server passwords. If omitted, HomeDashboard creates `/config/.secret_key`.
 - `HOST`, `PORT`, `PORT_BIND_ADDRESS`, `CORS_ORIGIN`: server binding, Docker published-port binding, and CORS settings.
-- `APP_VERSION`, `APP_REVISION`, `APP_BUILD_DATE`: optional build metadata shown in the UI. If `APP_VERSION` is unset, HomeDashboard uses the package version.
+- The server uses `APP_VERSION` for release comparisons and accepts `APP_REVISION` and `APP_BUILD_DATE` as optional metadata. The frontend records the package version at build time, or `APP_VERSION` if set in the frontend build environment.
 - `APP_UPDATE_CHECK_DISABLED`: set to `true` to disable the outbound update check.
 - `APP_UPDATE_CHECK_URL`: JSON endpoint used to discover the latest version. It may return GitHub release JSON (`tag_name`, `html_url`) or generic JSON (`version`, `releaseUrl`).
 - `APP_UPDATE_URL`: URL opened by the Release notes button when a newer version is available.
@@ -206,6 +206,8 @@ Battery reporting is generic. HomeDashboard checks Linux power-supply sysfs data
 
 The fleet overview shows all configured servers as draggable cards. Bars mode uses compact progress cards with subtle animated glints for CPU, memory, and disk usage; Gauges mode uses larger dial-style metric tiles with static filled arcs. The compact indicators below each card show battery level when available, selected temperature, disk I/O, and network throughput.
 
+To show a **Power on** button for an unreachable server, set `WAKE_SERVER_ID` to its saved profile ID and `WAKE_SWITCH_URL` to the control URL of a WeMo-compatible switch whose ON action sends a Wake-on-LAN packet. The dashboard checks the server’s SSH port again when you click and sends the ON request from the dashboard backend.
+
 Temperature and network indicators are interactive. Temperature opens a sensor list where the card reading can be changed per server. Network opens a NetHogs terminal view for the selected host when the required command is available through SSH.
 
 The All Servers and All Containers views can use a shared wallpaper. Use the round image button in the lower-right corner to upload a PNG, JPEG, WebP, or GIF image up to 5 MB. The wallpaper is saved under `/config/wallpaper.json`, rendered with cover sizing to avoid tiling, and shown on every device using that HomeDashboard instance.
@@ -222,7 +224,9 @@ Compose-managed containers expose a Settings action when Docker labels include a
 
 For projects with multiple Compose files, Settings edits the primary file and uses the original project name, working directory, environment files recorded by Compose, and ordered overrides for validation and apply.
 
-Choose **Update** on a running Compose container to pull its configured image. The bar below its name shows the image check in progress. If the image changed, HomeDashboard asks before recreating the selected service and shows recreation progress in the same place. An up-to-date image leaves the running service as it is.
+Choose **Update** on a running Compose container to check its image. Hosts with Docker Buildx compare registry digests before downloading layers. Compose-only hosts pull the image to check it. When an update is available, HomeDashboard asks before recreating the selected service. Its progress appears below the container name.
+
+Each update has its own notification. Progress, results, and dismissals follow the browser tab across views and reloads. Dismissing a notification leaves the operation running. A fresh update or a Docker warning that clears and recurs can appear again.
 
 The all-container app and list views share the same wallpaper surface as the fleet overview. Cards, tables, headers, and status messages use translucent themed surfaces so wallpaper remains visible without losing readability.
 
@@ -238,9 +242,13 @@ The sidebar theme picker changes the app palette across the dashboard, including
 
 ## Version And Updates
 
-HomeDashboard displays its current version in the sidebar with a manual check button beside the version number. By default, the Docker Compose configuration points the update checker at the latest GitHub release for this repository. The app checks for updates when the UI loads after authentication, and the manual button forces a fresh check without waiting for the server-side update cache. If a newer release is available, the sidebar shows a bottom-sticky update notice that opens the release notes or can be dismissed. Set `APP_UPDATE_CHECK_DISABLED=true` to disable outbound update checks, or override `APP_UPDATE_CHECK_URL` and `APP_UPDATE_URL` for another release channel.
+The sidebar shows the frontend version loaded in the current tab. Returning to the tab or choosing **Check for updates** also compares its assets with the deployment. When another build is ready, choose **Reload dashboard** when you are ready to leave the current session. Rebuilds of the same version are detected too.
 
-HomeDashboard does not self-update from inside the app. Updating is an operator action because the app would otherwise need host-level Docker or filesystem control. For source-based installs, update from the host running the project:
+The release checker separately compares the running server with the configured release channel. A newer published version offers **Release notes**. The manual check refreshes the release information immediately. Set `APP_UPDATE_CHECK_DISABLED=true` to disable outbound release checks, or override `APP_UPDATE_CHECK_URL` and `APP_UPDATE_URL` for another release channel.
+
+Linux Docker Compose installations can enable one-click updates with the [host updater](installer/README.md). The sidebar offers **Install** when the official release includes a verified image for the host architecture. Review the notes and confirm to replace the dashboard container. Choose **Reload dashboard** after installation.
+
+For source-based installs, update from the host running the project:
 
 ```bash
 cd /path/to/HomeDashboard

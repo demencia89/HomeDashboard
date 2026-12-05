@@ -1,0 +1,9 @@
+services:
+  home-dashboard:
+    volumes:
+      - type: bind
+        source: /run/homedashboard-updater
+        target: /run/homedashboard-updater
+        read_only: true
+        bind:
+          create_host_path: false

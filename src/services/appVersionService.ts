@@ -1,3 +1,4 @@
+import type { ReleaseImage } from '../types/release-install.js';
 import { createRequire } from 'node:module';
 import {
   APP_BUILD_DATE,
@@ -20,6 +21,7 @@ export interface AppVersionInfo {
 export interface AppUpdateInfo {
   enabled: boolean;
   available: boolean;
+  image?: ReleaseImage;
   latestVersion?: string;
   releaseUrl: string;
   checkedAt?: string;
@@ -27,6 +29,7 @@ export interface AppUpdateInfo {
 }
 
 interface LatestVersionInfo {
+  image?: ReleaseImage;
   version: string;
   releaseUrl?: string;
 }
@@ -79,6 +82,7 @@ async function getUpdateInfo(currentVersion: string, forceUpdateCheck: boolean):
       enabled: true,
       available,
       latestVersion,
+      image: available ? latest.image : undefined,
       releaseUrl: latest.releaseUrl ?? releaseUrl,
       checkedAt,
     };
@@ -147,8 +151,17 @@ function parseLatestVersionInfo(body: unknown): LatestVersionInfo | undefined {
     return undefined;
   }
 
+  const arch = process.arch === 'x64' ? 'amd64' : process.arch;
+  const name = `homedashboard-linux-${arch}.tar.gz`;
+  const repo = 'demencia89/HomeDashboard';
+  const official = APP_UPDATE_CHECK_URL === `https://api.github.com/repos/${repo}/releases/latest`
+    && record.draft === false && record.prerelease === false && record.tag_name === version && /^v\d+\.\d+\.\d+$/.test(version);
+  const asset = official && Array.isArray(record.assets) && record.assets.find((item) =>
+    item?.name === name && item.state === 'uploaded' && typeof item.digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(item.digest)
+    && item.browser_download_url === `https://github.com/${repo}/releases/download/${version}/${name}`);
   return {
     version,
+    image: asset ? { tag: version, digest: asset.digest, arch, notes: typeof record.body === 'string' ? record.body.slice(0, 6000) : '' } : undefined,
     releaseUrl: readFirstString(record, ['releaseUrl', 'html_url', 'url']),
   };
 }

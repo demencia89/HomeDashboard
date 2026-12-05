@@ -4,6 +4,7 @@ import type { JsonStore } from '../storage/json-store.js';
 import { buildOfflineMetrics, collectTelemetry, type SystemMetrics } from './telemetryService.js';
 import { normalizeSshError, resolveSshTarget, SshConnectionPool } from './sshConnection.js';
 import { WebSocketMessageLimiter } from '../security/rate-limit.js';
+import { hasWakeSwitch, isWakeTargetUnreachable } from './wakeService.js';
 
 export type MetricsRefreshRate = 0 | 5000 | 10000 | 30000 | 60000;
 
@@ -250,7 +251,11 @@ export class MetricsStreamHub {
         this.sshPool.drop(target.connectConfig);
       }
 
-      return await collectTelemetry(target, { sshPool: this.sshPool });
+      const metrics = await collectTelemetry(target, { sshPool: this.sshPool });
+      if (!metrics.online && hasWakeSwitch(serverId) && await isWakeTargetUnreachable(target.profile)) {
+        return { ...metrics, canWake: true };
+      }
+      return metrics;
     } catch (error) {
       return buildOfflineMetrics(error instanceof Error ? normalizeSshError(error.message) : 'SSH Connection Timeout or Refused');
     }

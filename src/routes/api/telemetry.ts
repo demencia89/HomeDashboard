@@ -197,17 +197,54 @@ export const telemetryRoutes: FastifyPluginAsync<TelemetryRoutesOptions> = async
     });
   });
 
-  fastify.post<{ Params: { id: string; containerId: string }; Body: { expectedImage?: string } }>(
+  type UpdateOutcome = { result: Awaited<ReturnType<typeof updateDockerServiceImage>> } | { message: string };
+  const receipts = new Map<string, { outcome: Promise<UpdateOutcome>; settled: boolean }>();
+  const receiptKey = (server: string, container: string, request: string) => JSON.stringify([server, container, request]);
+
+  fastify.post<{ Params: { id: string; containerId: string }; Body: { expectedImage?: string; requestId?: string } }>(
     '/api/servers/:id/containers/:containerId/image-update',
-    { schema: { body: { type: 'object', properties: { expectedImage: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' } }, additionalProperties: false } } },
+    { schema: { body: { type: 'object', properties: {
+      expectedImage: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' },
+      requestId: { type: 'string', pattern: '^[a-f0-9]{32}-(check|apply)$' },
+    }, additionalProperties: false } } },
     async (request, reply) => {
       const { id, containerId } = request.params;
-      try {
-        return await updateDockerServiceImage(store, keyStore, id, containerId, request.body.expectedImage);
-      } catch (error) {
-        logRouteError(request.log, 'Container image update failed', { serverId: id, containerId, error: redactedError(error) });
-        return reply.code(400).send({ message: publicDockerError(error, 'Image update failed. Check registry access and Docker Compose on this host.') });
+      const { requestId, expectedImage } = request.body;
+      const key = requestId && receiptKey(id, containerId, requestId);
+      let receipt = key ? receipts.get(key) : undefined;
+      if (!receipt) {
+        if (key && receipts.size >= 512) {
+          const completed = Array.from(receipts).find(([, record]) => record.settled);
+          if (!completed) return reply.code(429).send({ message: 'Too many image updates are running. Try again later.' });
+          receipts.delete(completed[0]);
+        }
+        const outcome: Promise<UpdateOutcome> = updateDockerServiceImage(store, keyStore, id, containerId, expectedImage)
+          .then((result) => ({ result }))
+          .catch((error) => {
+            logRouteError(request.log, 'Container image update failed', { serverId: id, containerId, error: redactedError(error) });
+            return { message: publicDockerError(error, 'Image update failed. Check registry access and Docker Compose on this host.') };
+          });
+        const record = { outcome, settled: false };
+        if (key) {
+          receipts.set(key, record);
+          void outcome.then(() => { record.settled = true; });
+        }
+        receipt = record;
       }
+      const outcome = await receipt.outcome;
+      return 'result' in outcome ? outcome.result : reply.code(400).send(outcome);
+    },
+  );
+
+  fastify.get<{ Params: { id: string; containerId: string; requestId: string } }>(
+    '/api/servers/:id/containers/:containerId/image-update/:requestId',
+    async (request, reply) => {
+      const { id, containerId, requestId } = request.params;
+      reply.header('Cache-Control', 'no-store');
+      const receipt = receipts.get(receiptKey(id, containerId, requestId));
+      if (!receipt) return reply.code(404).send({ message: 'The previous result is unavailable. Check the container again.' });
+      const outcome = await receipt.outcome;
+      return 'result' in outcome ? outcome.result : reply.code(400).send(outcome);
     },
   );
 
@@ -301,6 +338,8 @@ function publicDockerError(error: unknown, fallback: string): string {
       'Docker Compose file must be .yml or .yaml.',
       'Docker is not accessible on this server.',
       'Unable to read the Docker Compose file.',
+      'Docker Compose command timed out.',
+      'The registry did not return a valid image digest.',
       'An image update is already in progress for this service.',
       'Image updates require a Compose service with a registry image and no local build.',
       'The Compose configuration has changed since deployment. Review it in Settings first.',

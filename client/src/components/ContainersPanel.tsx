@@ -4,6 +4,7 @@ import type { ContainerComposeState, ContainerLogsState, ContainerMetric, Contai
 import { updateContainerImage, getContainerCompose, getContainerLogs, saveContainerCompose } from '../lib/api';
 import { canControlContainer, confirmContainerAction, containerActionPastTense, containerIconUrl, containerOverrideKey, containerStateRank, containerUrl, mergeContainerAppOrder, normalizeContainerIconOverride, normalizeContainerUrlOverride, openContainerUrl } from '../lib/containers';
 import { createDragPreview, type DragPreviewHandle } from '../lib/dragPreview';
+import { dismissUpdate, dismissWarning, releaseUpdate, setUpdateStatus, startUpdate, useContainerMessage, useContainerUpdates, useDismissedWarning } from '../lib/containerSession';
 import { removeRecordKey } from '../lib/records';
 import { runLayoutTransition } from '../lib/viewTransition';
 import type { ExternalApp } from '../../../src/types/external-apps';
@@ -25,20 +26,23 @@ type AppEntry = ContainerEntry | ExternalEntry;
 
 const ALL_CONTAINERS_ORDER_CONTEXT_KEY = 'all';
 
+function DockerWarning({ serverId, serverName, message }: { serverId: string; serverName?: string; message: string }) {
+  const dismissed = useDismissedWarning(serverId);
+  if (dismissed === message) return null;
+  return <ContainerNotice message={message} serverName={serverName} onDismiss={() => dismissWarning(serverId, message)} />;
+}
+
 type PendingContainerAction = DockerContainerAction | 'checking-image' | 'recreating';
 
-function ContainerNotice({ message, serverName, onDismiss }: { message: string; serverName?: string; onDismiss?: () => void }) {
-  const [dismissed, setDismissed] = useState(false);
+function ContainerNotice({ message, serverName, onDismiss }: { message: string; serverName?: string; onDismiss: () => void }) {
   const wrapper = useRef<HTMLDivElement>(null);
   const exitAnimation = useRef<Animation | null>(null);
   useEffect(() => () => exitAnimation.current?.cancel(), []);
-  if (dismissed) return null;
 
   function close() {
     const node = wrapper.current;
-    const finish = onDismiss ?? (() => setDismissed(true));
     if (!node?.parentElement || !node.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      finish();
+      onDismiss();
       return;
     }
     if (exitAnimation.current) return;
@@ -47,7 +51,7 @@ function ContainerNotice({ message, serverName, onDismiss }: { message: string; 
       { height: `${node.getBoundingClientRect().height}px`, marginBottom: '0px', opacity: 1 },
       { height: '0px', marginBottom: `${-gap}px`, opacity: 0 },
     ], { duration: 220, easing: 'ease-out', fill: 'forwards' });
-    exitAnimation.current.onfinish = finish;
+    exitAnimation.current.onfinish = onDismiss;
   }
 
   const label = serverName ? `Dismiss notification for ${serverName}` : 'Dismiss notification';
@@ -65,7 +69,7 @@ function ContainerNotice({ message, serverName, onDismiss }: { message: string; 
 
 function ContainerUpdateProgress({ action, name }: { action?: PendingContainerAction; name: string }) {
   if (action !== 'checking-image' && action !== 'recreating') return null;
-  const phase = action === 'checking-image' ? 'Checking image…' : 'Recreating…';
+  const phase = action === 'checking-image' ? 'Checking image…' : 'Preparing image and recreating…';
   return (
     <span className="container-update-progress">
       <span className="container-update-track" role="progressbar" aria-label={`${name}: ${phase}`} />
@@ -156,7 +160,7 @@ export function ContainersPanel({
           <button className="command" onClick={onRefreshMetrics}><RefreshCw size={16} /> Refresh</button>
         </div>
       </div>
-      {containerError && <ContainerNotice key={JSON.stringify([server.id, containerError])} message={containerError} />}
+      {containerError && <DockerWarning key={JSON.stringify([server.id, containerError])} serverId={server.id} message={containerError} />}
       <ContainerListing
         entries={containerEntries}
         viewMode={preferences.viewMode}
@@ -216,7 +220,7 @@ export function AllContainersPanel({
     }));
   }
 
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useContainerMessage('fleet-refresh');
 
   const entries = useMemo(() => {
     return servers
@@ -249,7 +253,7 @@ export function AllContainersPanel({
     } finally {
       setManualLoading(false);
     }
-  }, [onRefreshMetrics, servers]);
+  }, [onRefreshMetrics, servers, setMessage]);
 
   const setContainerUrlOverride = useCallback((entry: ContainerEntry, value: string | undefined) => {
     const key = containerOverrideKey(entry.server.id, entry.container.name);
@@ -305,7 +309,7 @@ export function AllContainersPanel({
       {message && <ContainerNotice key={message} message={message} onDismiss={() => setMessage('')} />}
       {editor && <ExternalAppEditor app={editor.id ? preferences.externalApps[editor.id] : undefined} onSave={saveExternalApp} onClose={() => setEditor(undefined)} />}
       {containerErrors.map(({ server, message: containerError }) => (
-        <ContainerNotice key={JSON.stringify([server.id, containerError])} message={containerError} serverName={server.alias} />
+        <DockerWarning key={JSON.stringify([server.id, containerError])} serverId={server.id} message={containerError} serverName={server.alias} />
       ))}
       <ContainerListing
         entries={entries}
@@ -370,11 +374,12 @@ function ContainerListing({
   onControlContainer: (entry: ContainerEntry, containerId: string, action: DockerContainerAction) => Promise<void>;
   onComposeApplied: (entry: ContainerEntry) => void;
 }) {
+  const updateNotices = useContainerUpdates();
   const [pendingActions, setPendingActions] = useState<Record<string, PendingContainerAction>>({});
   const [pendingLogsId, setPendingLogsId] = useState('');
   const [logsState, setLogsState] = useState<ContainerLogsState | undefined>();
   const [composeState, setComposeState] = useState<ContainerComposeState | undefined>();
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useContainerMessage('containers:' + orderContextKey);
   const [openMenuId, setOpenMenuId] = useState('');
   const [draggedKey, setDraggedKey] = useState('');
   const [dragOverKey, setDragOverKey] = useState('');
@@ -410,35 +415,35 @@ function ContainerListing({
     } finally {
       setPendingActions((current) => removeRecordKey(current, key));
     }
-  }, [onControlContainer]);
+  }, [onControlContainer, setMessage]);
 
   const handleImageUpdate = useCallback(async (entry: ContainerEntry) => {
     const { server, container } = entry;
     const key = containerOverrideKey(entry.server.id, container.name);
+    const id = startUpdate(key, { name: container.name, containerId: container.id, serverId: server.id, serverName: server.alias });
+    if (!id) return;
     setOpenMenuId('');
-    setPendingActions((current) => ({ ...current, [key]: 'checking-image' }));
-    setMessage(`Checking the image for ${container.name}…`);
     try {
-      const preview = await updateContainerImage(server.id, container.id);
+      const preview = await updateContainerImage(server.id, container.id, undefined, id + '-check');
       if (preview.status === 'current') {
-        setMessage(`${container.name} is already up to date.`);
+        setUpdateStatus(key, id, `${container.name} is already up to date.`);
         return;
       }
       if (preview.status !== 'available') throw new Error('Unexpected response to the image check.');
       const service = container.composeService ?? container.name;
-      if (!window.confirm(`Recreate ${service} on ${server.alias} using the new ${preview.image} image (${preview.imageId.slice(7, 19)})? The service will briefly stop.`)) {
-        setMessage(`Update cancelled. ${container.name} is still running its original image.`);
+      if (!window.confirm(`Update ${service} on ${server.alias} using the new ${preview.image} image (${preview.imageId.slice(7, 19)})? The service will briefly stop.`)) {
+        setUpdateStatus(key, id, `Update cancelled. ${container.name} is still running its original image.`);
         return;
       }
-      setPendingActions((current) => ({ ...current, [key]: 'recreating' }));
-      setMessage(`Recreating ${service}…`);
-      const result = await updateContainerImage(server.id, container.id, preview.imageId);
-      setMessage(result.status === 'updated' ? `${service} is running the updated image.` : `${service} is already up to date.`);
+      setUpdateStatus(key, id, `Preparing the image and recreating ${service}…`, 'recreating');
+      const result = await updateContainerImage(server.id, container.id, preview.imageId, id + '-apply');
+      setUpdateStatus(key, id, result.status === 'updated' ? `${service} is running the updated image.` : `${service} is already up to date.`);
       onComposeApplied(entry);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Unable to update the container image.');
+      if (error instanceof TypeError) return; // Recover the existing request when the connection returns.
+      setUpdateStatus(key, id, `${container.name}: ${error instanceof Error ? error.message : 'Unable to update the container image.'}`);
     } finally {
-      setPendingActions((current) => removeRecordKey(current, key));
+      releaseUpdate(id);
     }
   }, [onComposeApplied]);
 
@@ -484,7 +489,7 @@ function ContainerListing({
     } finally {
       setPendingLogsId('');
     }
-  }, [showServer]);
+  }, [showServer, setMessage]);
 
   const handleComposeSettings = useCallback(async (entry: ContainerEntry) => {
     const { server, container } = entry;
@@ -595,7 +600,7 @@ function ContainerListing({
     onSetUrlOverride(entry, normalizedUrl);
     setMessage(normalizedUrl ? `${container.name} URL saved.` : `${container.name} URL removed.`);
     setOpenMenuId('');
-  }, [onSetUrlOverride]);
+  }, [onSetUrlOverride, setMessage]);
 
   const handleContainerIconOverride = useCallback((entry: ContainerEntry, currentIcon: string | undefined) => {
     const { container } = entry;
@@ -615,12 +620,12 @@ function ContainerListing({
     onSetIconOverride(entry, normalizedIcon);
     setMessage(normalizedIcon ? `${container.name} icon saved.` : `${container.name} icon removed.`);
     setOpenMenuId('');
-  }, [onSetIconOverride]);
+  }, [onSetIconOverride, setMessage]);
 
   const handleContainerAppVisibility = useCallback((entry: ContainerEntry, hidden: boolean) => {
     onSetAppHidden(entry, hidden);
     setMessage(`${entry.container.name} ${hidden ? 'hidden from' : 'shown in'} app view.`);
-  }, [onSetAppHidden]);
+  }, [onSetAppHidden, setMessage]);
 
   useEffect(() => {
     if (!openMenuId) {
@@ -717,14 +722,19 @@ function ContainerListing({
     }, 0);
   }, []);
 
-  if (!entries.length && !externalEntries?.length) {
-    return <div className="empty-state panel-empty">{emptyMessage}</div>;
-  }
+  const notices = Object.entries(updateNotices)
+    .filter(([, notice]) => !notice.dismissed && (showServer || orderContextKey === containerOrderContextKey(notice.serverId)))
+    .map(([key, notice]) => (
+      <ContainerNotice key={notice.id} message={notice.message} serverName={showServer ? notice.serverName : undefined} onDismiss={() => dismissUpdate(key, notice.id)} />
+    ));
 
   return (
     <>
       {message && <ContainerNotice key={message} message={message} onDismiss={() => setMessage('')} />}
-      {viewMode === 'apps' ? (
+      {notices}
+      {!entries.length && !externalEntries?.length ? (
+        <div className="empty-state panel-empty">{emptyMessage}</div>
+      ) : viewMode === 'apps' ? (
           visibleAppEntries.length ? (
             <div className={`container-app-grid ${showServer ? 'all-container-app-grid' : ''}`}>
               {visibleAppEntries.map((entry) => {
@@ -736,7 +746,7 @@ function ContainerListing({
                 const overrideUrl = urlOverrides[overrideKey];
                 const icon = external ? entry.app.iconUrl : containerIconUrl(iconOverrides[overrideKey]);
                 const url = external ? entry.app.url : containerUrl(entry.server, entry.container, overrideUrl);
-                const pendingAction = external ? undefined : pendingActions[containerOverrideKey(entry.server.id, entry.container.name)];
+                const pendingAction = external ? undefined : (updateNotices[overrideKey]?.phase ?? pendingActions[overrideKey]);
                 const logsPending = pendingLogsId === key;
                 const actionDisabled = Boolean(pendingAction);
                 const menuOpen = openMenuId === key;
@@ -860,7 +870,8 @@ function ContainerListing({
             const overrideUrl = urlOverrides[containerOverrideKey(server.id, container.name)];
             const url = containerUrl(server, container, overrideUrl);
             const showUrlOverrideControl = !containerUrl(server, container) || Boolean(overrideUrl);
-            const pendingAction = pendingActions[containerOverrideKey(server.id, container.name)];
+            const actionKey = containerOverrideKey(server.id, container.name);
+            const pendingAction = updateNotices[actionKey]?.phase ?? pendingActions[actionKey];
             const logsPending = pendingLogsId === key;
             const actionDisabled = Boolean(pendingAction);
             const hasComposeSettings = Boolean(container.composeConfigFiles?.length);

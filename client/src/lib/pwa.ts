@@ -4,16 +4,6 @@ export function registerServiceWorker(): void {
   }
 
   window.addEventListener('load', () => {
-    let refreshing = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (refreshing) {
-        return;
-      }
-
-      refreshing = true;
-      window.location.reload();
-    });
-
     navigator.serviceWorker.register('/service-worker.js', { updateViaCache: 'none' }).then((registration) => {
       void registration.update();
     }).catch(() => {

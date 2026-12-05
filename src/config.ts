@@ -4,6 +4,8 @@ import { parseStrictInteger } from './utils/strict-integer.js';
 export const CONFIG_DIR = path.resolve(readStringEnv('CONFIG_DIR', '/config'));
 export const DATABASE_FILE = path.resolve(readStringEnv('DATABASE_FILE', path.join(CONFIG_DIR, 'servers.json')));
 export const KEYS_DIR = path.resolve(readStringEnv('KEYS_DIR', path.join(CONFIG_DIR, 'keys')));
+export const WAKE_SERVER_ID = readStringEnv('WAKE_SERVER_ID');
+export const WAKE_SWITCH_URL = readStringEnv('WAKE_SWITCH_URL');
 export const LOCAL_FILE_ROOT = path.resolve(readStringEnv('LOCAL_FILE_ROOT', path.join(CONFIG_DIR, 'files')));
 export const HOST = readStringEnv('HOST', '0.0.0.0');
 export const PORT = readPortEnv('PORT', 3000);
