@@ -1,3 +1,5 @@
+import type { ExternalApp } from '../../src/types/external-apps';
+
 export type AuthMethod = 'password' | 'privateKey';
 export type ServerIconId = 'server' | 'circuit-board' | 'smartphone' | 'monitor' | 'laptop' | 'cpu' | 'memory' | 'hard-drive' | 'database' | 'container' | 'box' | 'router' | 'wifi' | 'radio-tower' | 'network' | 'shield' | 'gauge' | 'home' | 'cloud' | 'globe' | 'microchip' | 'server-cog' | 'terminal' | 'package';
 export type ServerIconColorId = 'slate' | 'sky' | 'teal' | 'green' | 'amber' | 'rose' | 'violet' | 'cyan';
@@ -16,6 +18,7 @@ export interface OverviewSectionPreferences {
 }
 
 export interface ContainerPreferences {
+  externalApps: Record<string, ExternalApp>;
   urlOverrides: Record<string, string>;
   iconOverrides: Record<string, string>;
   viewMode: ContainerViewMode;
@@ -112,6 +115,7 @@ export interface TemperatureSnapshot {
 export interface TemperatureReading {
   source: string;
   label: string;
+  description?: string;
   celsius: number;
   maxCelsius?: number;
   criticalCelsius?: number;

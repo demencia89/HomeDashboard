@@ -48,6 +48,10 @@ export class JsonStore {
   }
 
   async replacePreferences(value: unknown): Promise<AppPreferences> {
+    if (!isRecord(value)) {
+      throw new Error('Preferences must be an object.');
+    }
+
     let preferences = defaultAppPreferences();
 
     await this.updateDatabase((database) => {
@@ -59,6 +63,10 @@ export class JsonStore {
   }
 
   async patchPreferences(value: unknown): Promise<AppPreferences> {
+    if (!isRecord(value)) {
+      throw new Error('Preferences patch must be an object.');
+    }
+
     let preferences = defaultAppPreferences();
 
     await this.updateDatabase((database) => {
@@ -109,12 +117,26 @@ export class JsonStore {
 
   async deleteServer(id: string): Promise<boolean> {
     let deleted = false;
+    let orphanedKeyName: string | undefined;
 
     await this.updateDatabase((database) => {
+      const removed = database.servers.find((server) => server.id === id);
       const before = database.servers.length;
       database.servers = database.servers.filter((server) => server.id !== id);
       deleted = database.servers.length !== before;
+
+      if (deleted && removed?.authMethod === 'privateKey' && removed.privateKeyName) {
+        const stillReferenced = database.servers.some((server) => server.privateKeyName === removed.privateKeyName);
+
+        if (!stillReferenced) {
+          orphanedKeyName = removed.privateKeyName;
+        }
+      }
     });
+
+    if (orphanedKeyName) {
+      await this.keyStore.delete(orphanedKeyName).catch(() => undefined);
+    }
 
     return deleted;
   }
@@ -132,8 +154,15 @@ export class JsonStore {
 
       const existing = database.servers[index];
       const nextAuthMethod = input.authMethod ?? existing.authMethod;
+
+      if (nextAuthMethod === 'password' && input.privateKeyName) {
+        throw new Error('privateKeyName can only be supplied when authMethod is "privateKey".');
+      }
+
       const nextPrivateKeyName =
-        input.privateKeyName ?? existing.privateKeyName ?? (nextAuthMethod === 'privateKey' ? `${aliasToKeyName(input.alias ?? existing.alias)}.key` : undefined);
+        input.privateKeyName
+        ?? existing.privateKeyName
+        ?? (nextAuthMethod === 'privateKey' ? `${aliasToKeyName(input.privateKey ? (input.alias ?? existing.alias) : existing.alias)}.key` : undefined);
       const nextServerIcon = input.serverIcon === undefined ? existing.serverIcon : input.serverIcon ?? undefined;
       const nextServerIconColor = input.serverIconColor === undefined ? existing.serverIconColor : input.serverIconColor ?? undefined;
       const canReuseStoredPassword = Boolean(existing.encryptedPassword && existing.iv && existing.authTag);
@@ -188,13 +217,30 @@ export class JsonStore {
 
   private async readDatabase(): Promise<DatabaseShape> {
     await this.init();
-    const raw = await fs.readFile(this.databaseFile, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<DatabaseShape>;
 
-    return {
-      servers: Array.isArray(parsed.servers) ? parsed.servers : [],
-      preferences: normalizeAppPreferences(parsed.preferences),
-    };
+    let raw: string;
+
+    try {
+      raw = await fs.readFile(this.databaseFile, 'utf8');
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') {
+        return { servers: [], preferences: defaultAppPreferences() };
+      }
+
+      throw error;
+    }
+
+    try {
+      const parsed = JSON.parse(raw) as Partial<DatabaseShape>;
+
+      return {
+        servers: Array.isArray(parsed.servers) ? parsed.servers : [],
+        preferences: normalizeAppPreferences(parsed.preferences),
+      };
+    } catch {
+      await this.quarantineCorruptDatabase();
+      return { servers: [], preferences: defaultAppPreferences() };
+    }
   }
 
   private async updateDatabase(mutator: (database: DatabaseShape) => void | Promise<void>): Promise<void> {
@@ -212,12 +258,48 @@ export class JsonStore {
     const tempFile = `${this.databaseFile}.${process.pid}.${Date.now()}.tmp`;
 
     try {
-      await fs.writeFile(tempFile, JSON.stringify(database, null, 2), { mode: 0o600 });
+      const handle = await fs.open(tempFile, 'w', 0o600);
+
+      try {
+        await handle.writeFile(JSON.stringify(database, null, 2));
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+
+      await fs.chmod(tempFile, 0o600);
       await fs.rename(tempFile, this.databaseFile);
       await fs.chmod(this.databaseFile, 0o600);
+      await this.syncDirectory();
     } catch (error) {
       await fs.rm(tempFile, { force: true }).catch(() => undefined);
       throw error;
+    }
+  }
+
+  private async quarantineCorruptDatabase(): Promise<void> {
+    const backupFile = `${this.databaseFile}.corrupt-${Date.now()}`;
+
+    try {
+      await fs.rename(this.databaseFile, backupFile);
+    } catch (error) {
+      if (!isNodeError(error) || error.code !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
+
+  private async syncDirectory(): Promise<void> {
+    try {
+      const dirHandle = await fs.open(path.dirname(this.databaseFile), 'r');
+
+      try {
+        await dirHandle.sync();
+      } finally {
+        await dirHandle.close();
+      }
+    } catch {
+      // Best effort: without a durable rename the data itself is still fsynced.
     }
   }
 }
@@ -254,9 +336,15 @@ function normalizeCreateServerBody(body: CreateServerProfileBody): NormalizedCre
   const username = requireString(body.username, 'username');
   const authMethod = requireAuthMethod(body.authMethod);
   const port = normalizePort(body.port);
-  const privateKey = optionalString(body.privateKey, 'privateKey');
+  const privateKey = optionalString(body.privateKey, 'privateKey', MAX_KEY_BYTES);
   const password = optionalSecretString(body.password, 'password');
-  const privateKeyName = optionalString(body.privateKeyName, 'privateKeyName') ?? `${aliasToKeyName(alias)}.key`;
+  const suppliedPrivateKeyName = optionalString(body.privateKeyName, 'privateKeyName', MAX_KEY_NAME_LENGTH);
+
+  if (authMethod === 'password' && suppliedPrivateKeyName) {
+    throw new Error('privateKeyName can only be supplied when authMethod is "privateKey".');
+  }
+
+  const privateKeyName = suppliedPrivateKeyName ?? `${aliasToKeyName(alias)}.key`;
   const serverIcon = normalizeServerIcon(body.serverIcon, 'serverIcon');
   const serverIconColor = normalizeServerIconColor(body.serverIconColor, 'serverIconColor');
 
@@ -285,9 +373,9 @@ function normalizeUpdateServerBody(body: UpdateServerProfileBody): NormalizedUpd
   const username = optionalString(body.username, 'username');
   const authMethod = body.authMethod === undefined || body.authMethod === null ? undefined : requireAuthMethod(body.authMethod);
   const port = body.port === undefined || body.port === null ? undefined : normalizePort(body.port);
-  const privateKey = optionalString(body.privateKey, 'privateKey');
+  const privateKey = optionalString(body.privateKey, 'privateKey', MAX_KEY_BYTES);
   const password = optionalSecretString(body.password, 'password');
-  const privateKeyName = optionalString(body.privateKeyName, 'privateKeyName');
+  const privateKeyName = optionalString(body.privateKeyName, 'privateKeyName', MAX_KEY_NAME_LENGTH);
   const serverIcon = body.serverIcon === undefined || body.serverIcon === null ? undefined : normalizeServerIcon(body.serverIcon, 'serverIcon') ?? null;
   const serverIconColor = body.serverIconColor === undefined || body.serverIconColor === null ? undefined : normalizeServerIconColor(body.serverIconColor, 'serverIconColor') ?? null;
 
@@ -318,8 +406,8 @@ function requireAuthMethod(value: unknown): 'password' | 'privateKey' {
   throw new Error('authMethod must be either "password" or "privateKey".');
 }
 
-function requireString(value: unknown, field: string): string {
-  const normalized = optionalString(value, field);
+function requireString(value: unknown, field: string, maxLength = MAX_PROFILE_FIELD_LENGTH): string {
+  const normalized = optionalString(value, field, maxLength);
 
   if (!normalized) {
     throw new Error(`${field} is required.`);
@@ -328,7 +416,7 @@ function requireString(value: unknown, field: string): string {
   return normalized;
 }
 
-function optionalString(value: unknown, field: string): string | undefined {
+function optionalString(value: unknown, field: string, maxLength = MAX_PROFILE_FIELD_LENGTH): string | undefined {
   if (value === undefined || value === null) {
     return undefined;
   }
@@ -338,7 +426,16 @@ function optionalString(value: unknown, field: string): string | undefined {
   }
 
   const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+
+  if (trimmed.length > maxLength) {
+    throw new Error(`${field} must be at most ${maxLength} characters.`);
+  }
+
+  return trimmed;
 }
 
 function optionalSecretString(value: unknown, field: string): string | undefined {
@@ -350,8 +447,21 @@ function optionalSecretString(value: unknown, field: string): string | undefined
     throw new Error(`${field} must be a string.`);
   }
 
-  return value.length > 0 ? value : undefined;
+  if (value.length === 0) {
+    return undefined;
+  }
+
+  if (value.length > MAX_SECRET_LENGTH) {
+    throw new Error(`${field} must be at most ${MAX_SECRET_LENGTH} characters.`);
+  }
+
+  return value;
 }
+
+const MAX_PROFILE_FIELD_LENGTH = 253;
+const MAX_KEY_NAME_LENGTH = 255;
+const MAX_KEY_BYTES = 1024 * 1024;
+const MAX_SECRET_LENGTH = 4096;
 
 const SERVER_ICON_IDS = new Set([
   'server',
@@ -433,4 +543,8 @@ function requireValue<T>(value: T | undefined, field: string): T {
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && 'code' in error;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }

@@ -188,6 +188,10 @@ Each server profile stores the SSH target, authentication method, optional icon,
 
 HomeDashboard reads common Linux temperature sources automatically, including `hwmon`, thermal zones, power supply temperatures, and Raspberry Pi `vcgencmd` when available.
 
+For a VM that receives sensor readings from its host, create `/etc/home-dashboard/temperature.tsv` on the monitored VM or symlink it to the export. Write one label and Celsius value per line, separated by a tab. The collector reads samples under 8,193 bytes that were updated within the last two minutes.
+
+HomeDashboard pins the SSH host key on the first connection to each host and port. If a key changes after a planned rotation or server reinstall, verify the new fingerprint on the server console using the public key for the negotiated algorithm, for example `ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub`. Stop all HomeDashboard instances sharing that config directory. In `host_keys.json`, replace just the fingerprint for the affected `host:port` with the verified SHA256 value, preserving the private file permissions. Restart HomeDashboard and use **Test connection** on the server profile.
+
 ## Telemetry And Battery
 
 HomeDashboard collects telemetry through SSH using one combined shell collector per refresh. Metrics streams reuse pooled SSH connections to avoid repeated logins, while stale or closed pooled sessions are dropped and retried once on a fresh connection before the server is marked offline. Pooled SSH clients also rotate after a bounded lifetime so long-running dashboards keep the low-login behavior without keeping one SSH client forever. Manual metrics refreshes clear the pooled connection for that server first.
@@ -212,7 +216,13 @@ When filtering filesystems to "Only user-mounted drives", HomeDashboard still ke
 
 The Containers tab supports both a table view and a CasaOS-style app view. Container ordering is stored locally and can be changed by drag and drop in both per-server and all-container views. App tiles can use custom icon URLs and custom launch URLs when Docker port mappings are not enough to infer a link.
 
+In **All Containers**, choose **Add external app** to save a dashboard-wide shortcut with a title, link URL, and optional icon URL. External apps appear in both views with a chain-link badge. In the app grid, drag them alongside containers or use their menu to edit or remove them.
+
 Compose-managed containers expose a Settings action when Docker labels include a discoverable Compose file. HomeDashboard reads that Compose file, lets you edit it, validates it with `docker compose config`, writes a timestamped backup, and applies it with `docker compose up -d`. Containers without Compose metadata still support runtime actions and logs, but do not show Compose settings.
+
+For projects with multiple Compose files, Settings edits the primary file and uses the original project name, working directory, environment files recorded by Compose, and ordered overrides for validation and apply.
+
+Choose **Update** on a running Compose container to pull its configured image. The bar below its name shows the image check in progress. If the image changed, HomeDashboard asks before recreating the selected service and shows recreation progress in the same place. An up-to-date image leaves the running service as it is.
 
 The all-container app and list views share the same wallpaper surface as the fleet overview. Cards, tables, headers, and status messages use translucent themed surfaces so wallpaper remains visible without losing readability.
 

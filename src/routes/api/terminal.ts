@@ -22,6 +22,7 @@ interface ResizeMessage {
 const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 32;
 const MAX_PENDING_INPUT_BYTES = 1024 * 1024;
+const CHANNEL_OPEN_TIMEOUT_MS = 10_000;
 const NETHOGS_COMMAND = `
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 nethogs_bin="$(command -v nethogs 2>/dev/null || true)"
@@ -174,6 +175,15 @@ async function openTerminalSession(
   const client = await connectSsh(target.connectConfig);
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        closeSshClient(client);
+        reject(new Error('SSH shell channel timed out.'));
+      }
+    }, CHANNEL_OPEN_TIMEOUT_MS);
+
     client.shell(
       {
         term: 'xterm-256color',
@@ -181,6 +191,20 @@ async function openTerminalSession(
         rows: DEFAULT_ROWS,
       },
       (error, stream) => {
+        if (settled) {
+          try {
+            stream?.destroy();
+          } catch {
+            // Best-effort cleanup only.
+          }
+
+          closeSshClient(client);
+          return;
+        }
+
+        settled = true;
+        clearTimeout(timer);
+
         if (error) {
           closeSshClient(client);
           reject(error);
@@ -233,6 +257,15 @@ async function openNethogsSession(
   const client = await connectSsh(target.connectConfig);
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        closeSshClient(client);
+        reject(new Error('NetHogs channel timed out.'));
+      }
+    }, CHANNEL_OPEN_TIMEOUT_MS);
+
     client.exec(
       `/bin/sh -lc ${shellQuote(NETHOGS_COMMAND)}`,
       {
@@ -243,6 +276,20 @@ async function openNethogsSession(
         },
       },
       (error, stream) => {
+        if (settled) {
+          try {
+            stream?.destroy();
+          } catch {
+            // Best-effort cleanup only.
+          }
+
+          closeSshClient(client);
+          return;
+        }
+
+        settled = true;
+        clearTimeout(timer);
+
         if (error) {
           closeSshClient(client);
           reject(error);

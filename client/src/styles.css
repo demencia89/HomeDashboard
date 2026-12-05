@@ -2040,7 +2040,29 @@ button:disabled {
 }
 
 .temperature-modal {
-  width: min(1040px, 100%);
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 100%);
+  max-height: min(780px, 100%);
+  overflow: auto;
+}
+
+dialog.temperature-modal-backdrop {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  color: inherit;
+}
+
+dialog.temperature-modal-backdrop:not([open]) {
+  display: none;
+}
+
+.temperature-modal-backdrop::backdrop {
+  background: transparent;
 }
 
 .compose-modal {
@@ -2447,22 +2469,29 @@ button:disabled {
 }
 
 .temperature-table {
-  display: grid;
-  max-height: min(560px, calc(100vh - 248px));
+  min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid rgba(148, 163, 184, 0.18);
   border-radius: 7px;
   background: #0d1319;
 }
 
+.temperature-readings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .temperature-row {
   display: grid;
-  grid-template-columns: 44px minmax(220px, 1.4fr) 84px 84px 84px minmax(86px, 0.7fr) minmax(92px, 0.7fr);
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr) 6ch;
+  gap: 8px 22px;
   align-items: center;
-  min-width: 820px;
+  width: 100%;
   min-height: 42px;
-  padding: 7px 10px;
+  padding: 12px 16px;
+  line-height: 1.45;
   color: var(--text);
   text-align: left;
   background: transparent;
@@ -2498,33 +2527,46 @@ button:disabled {
   background: #17202a;
 }
 
-.temperature-row span {
+.temperature-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
-.temperature-row strong,
-.temperature-row small {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.temperature-row .sensor-description {
+  grid-column: 2;
+  font-size: 14px;
+  overflow-wrap: anywhere;
 }
 
-.temperature-row small {
-  margin-top: 2px;
+.temperature-current,
+.temperature-row.header > :last-child {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.temperature-details {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 500;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.temperature-row:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
 }
 
 .temperature-choice {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  flex: none;
   color: var(--status-red);
 }
 
@@ -3493,9 +3535,79 @@ button:disabled {
   white-space: nowrap;
 }
 
+.container-notice-wrapper {
+  overflow: hidden;
+  flex: none;
+  min-width: 0;
+}
+
 .container-message {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin: 0;
   padding: 0 2px;
+}
+
+.container-message > [role="status"] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.container-notice-close {
+  display: inline-grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.container-notice-close:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.container-update-progress {
+  display: grid;
+  gap: 3px;
+  width: min(100%, 9rem);
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.container-update-track {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.container-update-track::after {
+  content: '';
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+  animation: container-update-travel 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes container-update-travel {
+  to { transform: translateX(150%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .container-update-track::after { animation: none; }
 }
 
 .container-name-cell {
@@ -3627,6 +3739,7 @@ button:disabled {
 }
 
 .vnc-health-row {
+  min-height: 28px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -3869,6 +3982,24 @@ button.vnc-health-chip:disabled {
   background: #030507;
 }
 
+.vnc-viewer-overlay.vnc-sign-in {
+  pointer-events: auto;
+  cursor: auto;
+  color: var(--text);
+}
+
+.vnc-sign-in form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
+.vnc-sign-in label {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 0.35rem;
+}
+
 .container-actions {
   display: inline-flex;
   justify-content: flex-end;
@@ -4016,6 +4147,36 @@ button.vnc-health-chip:disabled {
 
 .container-view-toggle {
   flex: 0 0 auto;
+}
+
+.external-app-editor {
+  width: min(440px, calc(100% - 32px));
+  padding: 20px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--panel-shadow);
+}
+
+.external-app-editor::backdrop {
+  background: rgba(3, 7, 12, 0.68);
+}
+
+.external-app-editor h3 {
+  margin: 0 0 4px;
+}
+
+.external-app-editor-actions,
+.external-app-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.external-app-editor-actions {
+  justify-content: flex-end;
+  margin-top: 4px;
 }
 
 .container-app-grid {
@@ -4167,12 +4328,12 @@ button.vnc-health-chip:disabled {
   background: transparent;
 }
 
-.container-app-icon:not(.running) {
+.container-app-icon:not(.running, .external) {
   filter: grayscale(1) saturate(0);
 }
 
-.container-app-card:hover .container-app-icon:not(.running),
-.container-app-card:focus-within .container-app-icon:not(.running) {
+.container-app-card:hover .container-app-icon:not(.running, .external),
+.container-app-card:focus-within .container-app-icon:not(.running, .external) {
   filter: grayscale(1) saturate(0) drop-shadow(0 10px 14px rgba(148, 163, 184, 0.16));
 }
 
@@ -7309,7 +7470,31 @@ button.vnc-health-chip:disabled {
   }
 
   .temperature-summary {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .temperature-summary > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .temperature-row {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    gap: 5px 12px;
+    padding: 11px 12px;
+  }
+
+  .temperature-row.header > :nth-child(2) {
+    display: none;
+  }
+
+  .temperature-current,
+  .temperature-row.header > :last-child {
+    grid-column: 2;
+  }
+
+  .temperature-row .sensor-description {
+    grid-column: 1 / -1;
+    grid-row: 2;
   }
 
   .overview-section-heading {

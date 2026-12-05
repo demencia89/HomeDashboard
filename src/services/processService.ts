@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import type { ConnectConfig } from 'ssh2';
 import type { KeyStore } from '../storage/key-store.js';
 import type { ServerProfileStore } from './sshConnection.js';
@@ -40,7 +39,7 @@ function assertValidPid(pid: number): void {
 
 async function killRemoteProcess(connectConfig: ConnectConfig, pid: number): Promise<void> {
   await withSshClient(connectConfig, async (client) => {
-    await execSshCommand(client, `kill ${pid}`, {
+    await execSshCommand(client, `kill ${pid} 2>/dev/null || sudo -n kill ${pid}`, {
       timeoutMs: SSH_READY_TIMEOUT_MS,
       label: 'Process kill',
     });
@@ -48,14 +47,14 @@ async function killRemoteProcess(connectConfig: ConnectConfig, pid: number): Pro
 }
 
 function killLocalProcess(pid: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    execFile('kill', [String(pid)], { timeout: SSH_READY_TIMEOUT_MS }, (error, _stdout, stderr) => {
-      if (error) {
-        reject(new Error(stderr || error.message));
-        return;
-      }
+  if (pid === process.pid) {
+    return Promise.reject(new Error('Refusing to kill the dashboard process itself.'));
+  }
 
-      resolve();
-    });
-  });
+  try {
+    process.kill(pid, 'SIGTERM');
+    return Promise.resolve();
+  } catch (error) {
+    return Promise.reject(error instanceof Error ? error : new Error('Unable to kill process.'));
+  }
 }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0 - 2026-12-05
+
+- Update a running Compose service from its container menu or table row. A progress bar under its name shows the image check and recreation. HomeDashboard asks for confirmation when it finds a new image.
+- Edit the primary Compose file in a multi-file project while retaining the project name, working directory, recorded environment files, and override order.
+- Dismiss individual container notifications, including per-server Docker warnings and update results. The remaining notices and containers slide into place, with immediate dismissal when reduced motion is enabled.
+- Add external app shortcuts to All Containers and arrange them alongside containers.
+- Inspect individual temperature sensors and select a fleet-card reading. Linux guests can also display fresh sensor readings exported by their host.
+- Pin SSH host fingerprints on first connection, preserve simultaneous first connections, and report changed keys. The README explains how to verify and record a planned rotation.
+- Recover from interrupted configuration and SSH key writes. Preserve valid keys with temporary-looking names and clean up abandoned upload files.
+- Improve validation, error messages, and recovery for SSH sessions, file actions, process controls, and service controls.
+- Improve VNC service discovery on Batocera and preserve keyboard and pointer input in the pop-out viewer.
+
 ## 1.2.5 - 2026-06-13
 
 ### Changed

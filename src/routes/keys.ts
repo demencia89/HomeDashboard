@@ -46,6 +46,7 @@ export const keyRoutes: FastifyPluginAsync<KeyRoutesOptions> = async (fastify, {
           fallback: 'Invalid private key upload.',
           allowedMessages: [
             'Key name may only contain letters, numbers, dots, underscores, and dashes.',
+            'Key name must be at most 255 characters.',
             'Invalid key path.',
           ],
           allowedPatterns: [/^Private key must be between 1 byte and \d+ bytes\.$/],

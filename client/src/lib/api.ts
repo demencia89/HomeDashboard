@@ -85,6 +85,19 @@ export async function getContainerLogs(serverId: string, containerId: string): P
   return typeof body?.logs === 'string' ? body.logs : '';
 }
 
+export async function updateContainerImage(serverId: string, containerId: string, expectedImage?: string): Promise<{
+  status: 'available' | 'current' | 'updated'; image: string; imageId: string;
+}> {
+  const response = await fetch('/api/servers/' + encodeURIComponent(serverId) + '/containers/' + encodeURIComponent(containerId) + '/image-update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedImage }),
+  });
+  const result = await response.json().catch(() => undefined);
+  if (!response.ok || !result) throw new Error(result?.message ?? 'Unable to update the container image.');
+  return result;
+}
+
 export async function getContainerCompose(serverId: string, containerId: string): Promise<DockerComposeFileResponse> {
   const response = await fetch('/api/servers/' + serverId + '/containers/' + encodeURIComponent(containerId) + '/compose');
   const body = (await response.json().catch(() => undefined)) as DockerComposeFileResponse | { message?: string } | undefined;
@@ -168,8 +181,8 @@ export async function controlSystemdService(serverId: string, serviceName: strin
   }
 }
 
-export async function getVncStatus(serverId: string): Promise<VncStatusResponse> {
-  const response = await fetch('/api/servers/' + serverId + '/vnc/status');
+export async function getVncStatus(serverId: string, signal?: AbortSignal): Promise<VncStatusResponse> {
+  const response = await fetch('/api/servers/' + serverId + '/vnc/status', { signal });
   const body = (await response.json().catch(() => undefined)) as VncStatusResponse | { message?: string } | undefined;
 
   if (!response.ok) {

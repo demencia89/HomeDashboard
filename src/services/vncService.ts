@@ -4,7 +4,8 @@ import type { KeyStore } from '../storage/key-store.js';
 import type { ServerProfileStore } from './sshConnection.js';
 import { execSshCommand, normalizeSshError, resolveSshTarget, shellQuote, SSH_READY_TIMEOUT_MS, withSshClient } from './sshConnection.js';
 import type { SystemdServiceAction } from './systemdService.js';
-import { buildSystemdActionCommand } from './systemdService.js';
+import { controlSystemdService } from './systemdService.js';
+import { BATOCERA_VNC_STATUS } from './batoceraVnc.js';
 
 export interface VncServiceCandidate {
   name: string;
@@ -40,12 +41,10 @@ export interface VncActionResult {
 }
 
 const VNC_STATUS_TIMEOUT_MS = SSH_READY_TIMEOUT_MS * 4;
-const VNC_ACTION_TIMEOUT_MS = SSH_READY_TIMEOUT_MS * 4;
 const VNC_STATUS_MAX_BUFFER_BYTES = 512 * 1024;
 
 const VNC_STATUS_COMMAND = `
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-services=""
 systemctl_bin="$(command -v systemctl 2>/dev/null || true)"
 service_pattern='(^|[-@_.])(vnc|x11vnc|tigervnc|wayvnc|krfb|vino|gnome-remote-desktop)([-@_.]|\\.service$)'
 graphical_service_pattern='(^|[-@_.])(display-manager|gdm|gdm3|sddm|lightdm|lxdm|xdm|ly|greetd|cosmic-greeter|cosmic-session|hyprland|sway|niri|wayfire|river|labwc|cage|weston|kwin_wayland|plasma-kwin_wayland)([-@_.]|\\.service$)'
@@ -161,6 +160,8 @@ if [ -S "/run/user/$(id -u)/bus" ] && [ -n "$systemctl_bin" ]; then
   fi
 fi
 
+${BATOCERA_VNC_STATUS}
+
 if command -v ss >/dev/null 2>&1; then
   ss -ltnp 2>/dev/null | awk '
     /:59[0-9][0-9][[:space:]]/ {
@@ -236,30 +237,8 @@ export async function controlVncService(
     throw new Error('serviceName must be a valid VNC service unit name.');
   }
 
-  try {
-    const target = await resolveSshTarget(store, keyStore, serverId);
-    const command = scope === 'user' ? buildUserSystemdActionCommand(serviceName, action) : buildSystemdActionCommand(serviceName, action);
-
-    if (target.isLocal) {
-      await controlLocalVncService(command);
-    } else {
-      await withSshClient(target.connectConfig, async (client) => {
-        await execSshCommand(client, `/bin/sh -lc ${shellQuote(command)}`, {
-          timeoutMs: VNC_ACTION_TIMEOUT_MS,
-          label: `VNC ${action}`,
-        });
-      });
-    }
-
-    return { ok: true, action, serviceName };
-  } catch (error) {
-    return {
-      ok: false,
-      action,
-      serviceName,
-      error: error instanceof Error ? normalizeSshError(error.message) : 'Unable to control VNC service.',
-    };
-  }
+  const result = await controlSystemdService(store, keyStore, serverId, serviceName, action, scope);
+  return { ok: result.ok, action, serviceName, error: result.error };
 }
 
 export function parseVncStatus(raw: string): Pick<VncStatusResult, 'services' | 'graphicalServices' | 'listeners' | 'preferredHost' | 'preferredPort'> {
@@ -276,7 +255,7 @@ export function parseVncStatus(raw: string): Pick<VncStatusResult, 'services' | 
       const offset = hasScope ? 2 : 1;
       const [name, loadState, activeState, subState, unitFileState, description = name] = parts.slice(offset);
 
-      if (isVncServiceName(name)) {
+      if (isVncServiceName(name) && !(loadState === 'not-found' && activeState === 'inactive')) {
         services.push({
           name,
           scope,
@@ -295,7 +274,7 @@ export function parseVncStatus(raw: string): Pick<VncStatusResult, 'services' | 
       const offset = hasScope ? 2 : 1;
       const [name, loadState, activeState, subState, unitFileState, description = name] = parts.slice(offset);
 
-      if (isVncServiceName(name)) {
+      if (isVncServiceName(name) && !(loadState === 'not-found' && activeState === 'inactive')) {
         graphicalServices.push({
           name,
           scope,
@@ -364,33 +343,6 @@ function getLocalVncStatus(): Promise<string> {
       },
     );
   });
-}
-
-function controlLocalVncService(command: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    execFile('/bin/sh', ['-lc', command], { timeout: VNC_ACTION_TIMEOUT_MS }, (error, _stdout, stderr) => {
-      if (error) {
-        reject(new Error(stderr || error.message));
-        return;
-      }
-
-      resolve();
-    });
-  });
-}
-
-function buildUserSystemdActionCommand(serviceName: string, action: SystemdServiceAction): string {
-  if (!isVncServiceName(serviceName) || !serviceName.endsWith('.service')) {
-    throw new Error('serviceName must be a valid user service unit name.');
-  }
-
-  const quotedServiceName = shellQuote(serviceName);
-
-  return [
-    'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"',
-    'export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"',
-    `systemctl --user ${action} ${quotedServiceName}`,
-  ].join('; ');
 }
 
 function serviceSortRank(service: VncServiceCandidate): number {

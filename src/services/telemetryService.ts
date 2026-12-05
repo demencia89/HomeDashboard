@@ -7,6 +7,7 @@ import { execSshText, normalizeSshError, SSH_READY_TIMEOUT_MS, withSshClient } f
 import { buildRawTemperatureCommand, parseTemperatureReadings, type TemperatureReading } from './temperatureService.js';
 
 const CPU_SAMPLE_INTERVAL_MS = 250;
+const REMOTE_TELEMETRY_TIMEOUT_MS = 15_000;
 
 export interface SystemMetrics {
   online: boolean;
@@ -138,7 +139,8 @@ fi
 `.trim();
 
 const DISK_SNAPSHOT_COMMAND = `
-if uname -r 2>/dev/null | grep -qi android; then
+# Linux guests can share an Android kernel while exposing ordinary Linux mounts.
+if [ -x /system/bin/getprop ] && uname -r 2>/dev/null | grep -qi android; then
   printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\\n'
   disk_mount='/'
   disk_values="$(stat -f -c '%S %b %a' "$disk_mount" 2>/dev/null || true)"
@@ -428,7 +430,7 @@ function collectRemoteRawTelemetry(connectConfig: ResolvedSshTarget['connectConf
   return withClient((client) =>
     execSshText(client, buildTelemetryCommand(), {
       input: buildTelemetryScript(),
-      timeoutMs: SSH_READY_TIMEOUT_MS * 2,
+      timeoutMs: REMOTE_TELEMETRY_TIMEOUT_MS,
       label: 'Telemetry command',
     }),
   );

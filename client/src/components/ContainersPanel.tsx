@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Edit3, ExternalLink, Eye, EyeOff, FileText, Image, LayoutGrid, List, MoreHorizontal, Play, RefreshCw, Save, Settings, Square, XCircle } from 'lucide-react';
+import { ArrowLeft, Edit3, ExternalLink, Eye, EyeOff, Download, FileText, Image, LayoutGrid, Link2, List, MoreHorizontal, Play, Plus, RefreshCw, Save, Settings, Square, Trash2, X, XCircle } from 'lucide-react';
 import type { ContainerComposeState, ContainerLogsState, ContainerMetric, ContainerPreferences, ContainerViewMode, DockerContainerAction, ServerProfile, SystemMetrics } from '../types';
-import { getContainerCompose, getContainerLogs, saveContainerCompose } from '../lib/api';
-import { canControlContainer, confirmContainerAction, containerActionPastTense, containerOverrideKey, containerStateRank, containerUrl, normalizeContainerIconOverride, normalizeContainerUrlOverride, openContainerUrl } from '../lib/containers';
+import { updateContainerImage, getContainerCompose, getContainerLogs, saveContainerCompose } from '../lib/api';
+import { canControlContainer, confirmContainerAction, containerActionPastTense, containerIconUrl, containerOverrideKey, containerStateRank, containerUrl, mergeContainerAppOrder, normalizeContainerIconOverride, normalizeContainerUrlOverride, openContainerUrl } from '../lib/containers';
 import { createDragPreview, type DragPreviewHandle } from '../lib/dragPreview';
 import { removeRecordKey } from '../lib/records';
 import { runLayoutTransition } from '../lib/viewTransition';
+import type { ExternalApp } from '../../../src/types/external-apps';
+import { ExternalAppEditor } from './ExternalAppEditor';
 import { ComposeSettingsEditor } from './ComposeSettingsEditor';
 import { ServerIconBadge } from './ServerIcon';
 
@@ -14,7 +16,63 @@ interface ContainerEntry {
   container: ContainerMetric;
 }
 
+interface ExternalEntry {
+  id: string;
+  app: ExternalApp;
+}
+
+type AppEntry = ContainerEntry | ExternalEntry;
+
 const ALL_CONTAINERS_ORDER_CONTEXT_KEY = 'all';
+
+type PendingContainerAction = DockerContainerAction | 'checking-image' | 'recreating';
+
+function ContainerNotice({ message, serverName, onDismiss }: { message: string; serverName?: string; onDismiss?: () => void }) {
+  const [dismissed, setDismissed] = useState(false);
+  const wrapper = useRef<HTMLDivElement>(null);
+  const exitAnimation = useRef<Animation | null>(null);
+  useEffect(() => () => exitAnimation.current?.cancel(), []);
+  if (dismissed) return null;
+
+  function close() {
+    const node = wrapper.current;
+    const finish = onDismiss ?? (() => setDismissed(true));
+    if (!node?.parentElement || !node.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      finish();
+      return;
+    }
+    if (exitAnimation.current) return;
+    const gap = parseFloat(getComputedStyle(node.parentElement).rowGap) || 0;
+    exitAnimation.current = node.animate([
+      { height: `${node.getBoundingClientRect().height}px`, marginBottom: '0px', opacity: 1 },
+      { height: '0px', marginBottom: `${-gap}px`, opacity: 0 },
+    ], { duration: 220, easing: 'ease-out', fill: 'forwards' });
+    exitAnimation.current.onfinish = finish;
+  }
+
+  const label = serverName ? `Dismiss notification for ${serverName}` : 'Dismiss notification';
+  return (
+    <div className="container-notice-wrapper" ref={wrapper}>
+      <div className="message container-message">
+        <span role="status">{serverName && <strong>{serverName}: </strong>}{message}</span>
+        <button type="button" className="container-notice-close" title={label} aria-label={label} onClick={close}>
+          <X size={16} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ContainerUpdateProgress({ action, name }: { action?: PendingContainerAction; name: string }) {
+  if (action !== 'checking-image' && action !== 'recreating') return null;
+  const phase = action === 'checking-image' ? 'Checking image…' : 'Recreating…';
+  return (
+    <span className="container-update-progress">
+      <span className="container-update-track" role="progressbar" aria-label={`${name}: ${phase}`} />
+      <span>{phase}</span>
+    </span>
+  );
+}
 
 export function ContainersPanel({
   server,
@@ -98,7 +156,7 @@ export function ContainersPanel({
           <button className="command" onClick={onRefreshMetrics}><RefreshCw size={16} /> Refresh</button>
         </div>
       </div>
-      {containerError && <p className="message container-message">{containerError}</p>}
+      {containerError && <ContainerNotice key={JSON.stringify([server.id, containerError])} message={containerError} />}
       <ContainerListing
         entries={containerEntries}
         viewMode={preferences.viewMode}
@@ -107,7 +165,7 @@ export function ContainersPanel({
         hiddenAppContainers={preferences.hiddenByContainer}
         orderContextKey={orderContextKey}
         orderByContext={preferences.appOrderByContext}
-        onOrderChange={(nextOrder) => runLayoutTransition(() => onPreferencesChange((current) => ({ ...current, appOrderByContext: { ...current.appOrderByContext, [orderContextKey]: nextOrder } })))}
+        onOrderChange={(nextOrder) => runLayoutTransition(() => onPreferencesChange((current) => ({ ...current, appOrderByContext: { ...current.appOrderByContext, [orderContextKey]: mergeContainerAppOrder(current.appOrderByContext[orderContextKey], nextOrder) } })))}
         onSetUrlOverride={(entry, value) => setContainerUrlOverride(entry.container, value)}
         onSetIconOverride={(entry, value) => setContainerIconOverride(entry.container, value)}
         onSetAppHidden={(entry, hidden) => setContainerAppHidden(entry.container, hidden)}
@@ -137,6 +195,27 @@ export function AllContainersPanel({
   onPreferencesChange: (update: (current: ContainerPreferences) => ContainerPreferences) => void;
 }) {
   const [manualLoading, setManualLoading] = useState(false);
+  const [editor, setEditor] = useState<{ id?: string }>();
+  const externalEntries = useMemo(() => Object.entries(preferences.externalApps).map(([id, app]) => ({ id, app })), [preferences.externalApps]);
+
+  function saveExternalApp(app: ExternalApp) {
+    const id = editor?.id ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    onPreferencesChange((current) => ({ ...current, externalApps: { ...current.externalApps, [id]: app } }));
+    setEditor(undefined);
+  }
+
+  function removeExternalApp(entry: ExternalEntry) {
+    if (!window.confirm(`Remove "${entry.app.title}" from HomeDashboard?`)) return;
+    onPreferencesChange((current) => ({
+      ...current,
+      externalApps: removeRecordKey(current.externalApps, entry.id),
+      appOrderByContext: {
+        ...current.appOrderByContext,
+        all: (current.appOrderByContext.all ?? []).filter((key) => key !== containerAppOrderKey(entry)),
+      },
+    }));
+  }
+
   const [message, setMessage] = useState('');
 
   const entries = useMemo(() => {
@@ -205,10 +284,11 @@ export function AllContainersPanel({
           </button>
           <div>
             <h2>Container Fleet</h2>
-            <span>{entries.length} container{entries.length === 1 ? '' : 's'} across {servers.length} server{servers.length === 1 ? '' : 's'}</span>
+            <span>{entries.length} container{entries.length === 1 ? '' : 's'} across {servers.length} server{servers.length === 1 ? '' : 's'}{externalEntries.length > 0 && ` · ${externalEntries.length} external app${externalEntries.length === 1 ? '' : 's'}`}</span>
           </div>
         </div>
         <div className="refresh-controls">
+          <button type="button" className="command" onClick={() => setEditor({})}><Plus size={16} /> Add external app</button>
           <button className="command" onClick={() => void refreshAllMetrics()} disabled={manualLoading}>
             <RefreshCw size={16} className={manualLoading ? 'spin-icon' : undefined} /> Refresh
           </button>
@@ -222,21 +302,23 @@ export function AllContainersPanel({
           </div>
         </div>
       </div>
-      {message && <p className="message container-message">{message}</p>}
+      {message && <ContainerNotice key={message} message={message} onDismiss={() => setMessage('')} />}
+      {editor && <ExternalAppEditor app={editor.id ? preferences.externalApps[editor.id] : undefined} onSave={saveExternalApp} onClose={() => setEditor(undefined)} />}
       {containerErrors.map(({ server, message: containerError }) => (
-        <p className="message container-message" key={server.id}>
-          <strong>{server.alias}:</strong> {containerError}
-        </p>
+        <ContainerNotice key={JSON.stringify([server.id, containerError])} message={containerError} serverName={server.alias} />
       ))}
       <ContainerListing
         entries={entries}
+        externalEntries={externalEntries}
+        onEditExternal={(entry) => setEditor({ id: entry.id })}
+        onRemoveExternal={removeExternalApp}
         viewMode={preferences.viewMode}
         urlOverrides={preferences.urlOverrides}
         iconOverrides={preferences.iconOverrides}
         hiddenAppContainers={preferences.hiddenByContainer}
         orderContextKey={ALL_CONTAINERS_ORDER_CONTEXT_KEY}
         orderByContext={preferences.appOrderByContext}
-        onOrderChange={(nextOrder) => runLayoutTransition(() => onPreferencesChange((current) => ({ ...current, appOrderByContext: { ...current.appOrderByContext, [ALL_CONTAINERS_ORDER_CONTEXT_KEY]: nextOrder } })))}
+        onOrderChange={(nextOrder) => runLayoutTransition(() => onPreferencesChange((current) => ({ ...current, appOrderByContext: { ...current.appOrderByContext, [ALL_CONTAINERS_ORDER_CONTEXT_KEY]: mergeContainerAppOrder(current.appOrderByContext[ALL_CONTAINERS_ORDER_CONTEXT_KEY], nextOrder) } })))}
         showServer
         emptyMessage={servers.length ? (containerErrors.length ? 'Docker container data is unavailable for one or more servers.' : 'No Docker container data loaded yet.') : 'No servers configured.'}
         onSetUrlOverride={setContainerUrlOverride}
@@ -251,6 +333,9 @@ export function AllContainersPanel({
 
 function ContainerListing({
   entries,
+  externalEntries,
+  onEditExternal,
+  onRemoveExternal,
   viewMode,
   urlOverrides,
   iconOverrides,
@@ -267,6 +352,9 @@ function ContainerListing({
   onComposeApplied,
 }: {
   entries: ContainerEntry[];
+  externalEntries?: ExternalEntry[];
+  onEditExternal?: (entry: ExternalEntry) => void;
+  onRemoveExternal?: (entry: ExternalEntry) => void;
   viewMode: ContainerViewMode;
   urlOverrides: Record<string, string>;
   iconOverrides: Record<string, string>;
@@ -282,7 +370,7 @@ function ContainerListing({
   onControlContainer: (entry: ContainerEntry, containerId: string, action: DockerContainerAction) => Promise<void>;
   onComposeApplied: (entry: ContainerEntry) => void;
 }) {
-  const [pendingActions, setPendingActions] = useState<Record<string, DockerContainerAction>>({});
+  const [pendingActions, setPendingActions] = useState<Record<string, PendingContainerAction>>({});
   const [pendingLogsId, setPendingLogsId] = useState('');
   const [logsState, setLogsState] = useState<ContainerLogsState | undefined>();
   const [composeState, setComposeState] = useState<ContainerComposeState | undefined>();
@@ -293,14 +381,18 @@ function ContainerListing({
   const suppressClickRef = useRef(false);
   const lastDragTargetRef = useRef('');
   const dragPreviewRef = useRef<DragPreviewHandle | undefined>(undefined);
-  const orderedAppEntries = useMemo(() => orderContainerEntries(entries, orderByContext[orderContextKey] ?? []), [entries, orderByContext, orderContextKey]);
+  const logsRequestRef = useRef(0);
+  const composeRequestRef = useRef(0);
+  const orderedAppEntries = useMemo(() => orderContainerEntries(
+    [...entries, ...(externalEntries ?? [])], orderByContext[orderContextKey] ?? [],
+  ), [entries, externalEntries, orderByContext, orderContextKey]);
   const visibleAppEntries = useMemo(() => {
-    return orderedAppEntries.filter((entry) => !hiddenAppContainers[containerAppVisibilityKey(entry)]);
+    return orderedAppEntries.filter((entry) => 'app' in entry || !hiddenAppContainers[containerAppVisibilityKey(entry)]);
   }, [hiddenAppContainers, orderedAppEntries]);
 
   const handleContainerAction = useCallback(async (entry: ContainerEntry, action: DockerContainerAction) => {
     const { container } = entry;
-    const key = containerEntryKey(entry);
+    const key = containerOverrideKey(entry.server.id, container.name);
 
     if (!confirmContainerAction(container, action)) {
       return;
@@ -320,15 +412,62 @@ function ContainerListing({
     }
   }, [onControlContainer]);
 
+  const handleImageUpdate = useCallback(async (entry: ContainerEntry) => {
+    const { server, container } = entry;
+    const key = containerOverrideKey(entry.server.id, container.name);
+    setOpenMenuId('');
+    setPendingActions((current) => ({ ...current, [key]: 'checking-image' }));
+    setMessage(`Checking the image for ${container.name}…`);
+    try {
+      const preview = await updateContainerImage(server.id, container.id);
+      if (preview.status === 'current') {
+        setMessage(`${container.name} is already up to date.`);
+        return;
+      }
+      if (preview.status !== 'available') throw new Error('Unexpected response to the image check.');
+      const service = container.composeService ?? container.name;
+      if (!window.confirm(`Recreate ${service} on ${server.alias} using the new ${preview.image} image (${preview.imageId.slice(7, 19)})? The service will briefly stop.`)) {
+        setMessage(`Update cancelled. ${container.name} is still running its original image.`);
+        return;
+      }
+      setPendingActions((current) => ({ ...current, [key]: 'recreating' }));
+      setMessage(`Recreating ${service}…`);
+      const result = await updateContainerImage(server.id, container.id, preview.imageId);
+      setMessage(result.status === 'updated' ? `${service} is running the updated image.` : `${service} is already up to date.`);
+      onComposeApplied(entry);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Unable to update the container image.');
+    } finally {
+      setPendingActions((current) => removeRecordKey(current, key));
+    }
+  }, [onComposeApplied]);
+
+  const closeLogs = useCallback(() => {
+    logsRequestRef.current += 1;
+    setLogsState(undefined);
+  }, []);
+
+  const closeCompose = useCallback(() => {
+    composeRequestRef.current += 1;
+    setComposeState(undefined);
+  }, []);
+
   const handleContainerLogs = useCallback(async (entry: ContainerEntry) => {
     const { server, container } = entry;
     const key = containerEntryKey(entry);
 
     setPendingLogsId(key);
     setMessage('');
+    logsRequestRef.current += 1;
+    const requestId = logsRequestRef.current;
 
     try {
       const logs = await getContainerLogs(server.id, container.id);
+
+      if (logsRequestRef.current !== requestId) {
+        return;
+      }
+
       setLogsState({
         serverId: server.id,
         containerId: container.id,
@@ -337,6 +476,10 @@ function ContainerListing({
       });
       setOpenMenuId('');
     } catch (error) {
+      if (logsRequestRef.current !== requestId) {
+        return;
+      }
+
       setMessage(error instanceof Error ? error.message : 'Unable to read Docker container logs.');
     } finally {
       setPendingLogsId('');
@@ -347,6 +490,8 @@ function ContainerListing({
     const { server, container } = entry;
 
     setOpenMenuId('');
+    composeRequestRef.current += 1;
+    const requestId = composeRequestRef.current;
     setComposeState({
       serverId: server.id,
       containerId: container.id,
@@ -360,6 +505,11 @@ function ContainerListing({
 
     try {
       const response = await getContainerCompose(server.id, container.id);
+
+      if (composeRequestRef.current !== requestId) {
+        return;
+      }
+
       const content = response.content ?? '';
       setComposeState({
         serverId: server.id,
@@ -376,6 +526,10 @@ function ContainerListing({
         service: response.service,
       });
     } catch (error) {
+      if (composeRequestRef.current !== requestId) {
+        return;
+      }
+
       setComposeState((current) => current ? {
         ...current,
         loading: false,
@@ -563,29 +717,30 @@ function ContainerListing({
     }, 0);
   }, []);
 
-  if (!entries.length) {
+  if (!entries.length && !externalEntries?.length) {
     return <div className="empty-state panel-empty">{emptyMessage}</div>;
   }
 
   return (
     <>
-      {message && <p className="message container-message">{message}</p>}
+      {message && <ContainerNotice key={message} message={message} onDismiss={() => setMessage('')} />}
       {viewMode === 'apps' ? (
           visibleAppEntries.length ? (
             <div className={`container-app-grid ${showServer ? 'all-container-app-grid' : ''}`}>
               {visibleAppEntries.map((entry) => {
-                const { server, container } = entry;
+                const external = 'app' in entry;
+                const name = external ? entry.app.title : entry.container.name;
                 const key = containerEntryKey(entry);
                 const orderKey = containerAppOrderKey(entry);
-                const overrideUrl = urlOverrides[containerOverrideKey(server.id, container.name)];
-                const overrideIcon = iconOverrides[containerOverrideKey(server.id, container.name)];
-                const inferredUrl = containerUrl(server, container);
-                const url = overrideUrl ?? inferredUrl;
-                const pendingAction = pendingActions[key];
+                const overrideKey = external ? key : containerOverrideKey(entry.server.id, name);
+                const overrideUrl = urlOverrides[overrideKey];
+                const icon = external ? entry.app.iconUrl : containerIconUrl(iconOverrides[overrideKey]);
+                const url = external ? entry.app.url : containerUrl(entry.server, entry.container, overrideUrl);
+                const pendingAction = external ? undefined : pendingActions[containerOverrideKey(entry.server.id, entry.container.name)];
                 const logsPending = pendingLogsId === key;
                 const actionDisabled = Boolean(pendingAction);
                 const menuOpen = openMenuId === key;
-                const hasComposeSettings = Boolean(container.composeConfigFiles?.length);
+                const hasComposeSettings = !external && Boolean(entry.container.composeConfigFiles?.length);
 
                 return (
                   <article
@@ -598,46 +753,45 @@ function ContainerListing({
                     onDrop={handleDrop}
                     onDragEnd={handleDragEnd}
                     style={{
-                      '--container-accent': containerAccent(container.name),
+                      '--container-accent': containerAccent(name),
                       viewTransitionName: draggedKey === orderKey ? 'none' : viewTransitionName('container-app', key),
                     } as React.CSSProperties}
                   >
                     <button
                       type="button"
                       className={url ? 'container-app-launch' : 'container-app-launch disabled'}
-                      title={url ? `Open ${container.name}` : `${container.name} has no inferred URL`}
+                      title={url ? `Open ${name}` : `${name} has no inferred URL`}
                       onClick={() => {
                         if (suppressClickRef.current) {
                           return;
                         }
 
                         if (url) {
-                          openContainerUrl(server, container, overrideUrl);
+                          window.open(url, '_blank', 'noopener,noreferrer');
                         }
                       }}
                     >
                       <span className="container-app-icon-wrap">
-                        {showServer && <ServerIconBadge server={server} size={13} className="container-app-server-badge" />}
-                        <span className={`container-app-icon ${container.state}`}>
-                          {overrideIcon ? (
-                            <img src={overrideIcon} alt="" loading="lazy" draggable={false} />
-                          ) : (
-                            <span>{containerInitials(container.name)}</span>
-                          )}
+                        {external ? (
+                          <span role="img" aria-label="External app" title="External app" className="server-icon-badge container-app-server-badge"><Link2 size={13} /></span>
+                        ) : showServer && <ServerIconBadge server={entry.server} size={13} className="container-app-server-badge" />}
+                        <span className={`container-app-icon ${external ? 'external' : entry.container.state}`}>
+                          <AppIcon name={name} url={icon} />
                         </span>
-                        <span
-                          className={`container-app-status-dot ${container.state === 'running' ? 'online' : 'offline'}`}
-                          title={`${container.name} is ${container.state}`}
+                        {!external && <span
+                          className={`container-app-status-dot ${entry.container.state === 'running' ? 'online' : 'offline'}`}
+                          title={`${name} is ${entry.container.state}`}
                           aria-hidden="true"
-                        />
+                        />}
                       </span>
-                      <strong>{container.name}</strong>
-                      {!showServer && <small>{container.image}</small>}
+                      <strong>{name}</strong>
+                      <ContainerUpdateProgress action={pendingAction} name={name} />
+                      {!showServer && !external && <small>{entry.container.image}</small>}
                     </button>
                     <button
                       type="button"
                       className="container-app-menu-button"
-                      title={`Manage ${container.name}`}
+                      title={`Manage ${name}`}
                       aria-expanded={menuOpen}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -648,34 +802,46 @@ function ContainerListing({
                     </button>
                     {menuOpen && (
                       <div className="container-app-menu">
-                        <button type="button" disabled={!url} onClick={() => url && openContainerUrl(server, container, overrideUrl)}>
+                        <button type="button" disabled={!url} onClick={() => url && window.open(url, '_blank', 'noopener,noreferrer')}>
                           <ExternalLink size={14} /> Open
                         </button>
-                        <button type="button" disabled={!hasComposeSettings} onClick={() => void handleComposeSettings(entry)}>
-                          <Settings size={14} /> Settings
-                        </button>
-                        <button type="button" disabled={logsPending} onClick={() => void handleContainerLogs(entry)}>
-                          {logsPending ? <RefreshCw size={14} className="spin-icon" /> : <FileText size={14} />} Logs
-                        </button>
-                        <button type="button" onClick={() => handleContainerUrlOverride(entry, overrideUrl)}>
-                          <Edit3 size={14} /> URL
-                        </button>
-                        <button type="button" onClick={() => handleContainerIconOverride(entry, overrideIcon)}>
-                          <Image size={14} /> Icon
-                        </button>
-                        <span className="container-app-menu-divider" />
-                        <button type="button" disabled={actionDisabled || !canControlContainer(container, 'start')} onClick={() => void handleContainerAction(entry, 'start')}>
-                          {pendingAction === 'start' ? <RefreshCw size={14} className="spin-icon" /> : <Play size={14} />} Start
-                        </button>
-                        <button type="button" disabled={actionDisabled || !canControlContainer(container, 'restart')} onClick={() => void handleContainerAction(entry, 'restart')}>
-                          <RefreshCw size={14} className={pendingAction === 'restart' ? 'spin-icon' : undefined} /> Restart
-                        </button>
-                        <button type="button" className="danger-menu-item" disabled={actionDisabled || !canControlContainer(container, 'stop')} onClick={() => void handleContainerAction(entry, 'stop')}>
-                          {pendingAction === 'stop' ? <RefreshCw size={14} className="spin-icon" /> : <Square size={14} />} Stop
-                        </button>
+                        {external ? (
+                          <>
+                            <button type="button" onClick={() => { setOpenMenuId(''); onEditExternal?.(entry); }}><Edit3 size={14} /> Edit</button>
+                            <button type="button" className="danger-menu-item" onClick={() => { setOpenMenuId(''); onRemoveExternal?.(entry); }}><Trash2 size={14} /> Remove</button>
+                          </>
+                        ) : (
+                          <>
+                            <button type="button" disabled={!hasComposeSettings} onClick={() => void handleComposeSettings(entry)}>
+                              <Settings size={14} /> Settings
+                            </button>
+                            <button type="button" disabled={logsPending} onClick={() => void handleContainerLogs(entry)}>
+                              {logsPending ? <RefreshCw size={14} className="spin-icon" /> : <FileText size={14} />} Logs
+                            </button>
+                            <button type="button" onClick={() => handleContainerUrlOverride(entry, overrideUrl)}>
+                              <Edit3 size={14} /> URL
+                            </button>
+                            <button type="button" onClick={() => handleContainerIconOverride(entry, icon)}>
+                              <Image size={14} /> Icon
+                            </button>
+                            <span className="container-app-menu-divider" />
+                            <button type="button" disabled={actionDisabled || !canControlContainer(entry.container, 'start')} onClick={() => void handleContainerAction(entry, 'start')}>
+                              {pendingAction === 'start' ? <RefreshCw size={14} className="spin-icon" /> : <Play size={14} />} Start
+                            </button>
+                            <button type="button" disabled={actionDisabled || !canControlContainer(entry.container, 'restart')} onClick={() => void handleContainerAction(entry, 'restart')}>
+                              <RefreshCw size={14} className={pendingAction === 'restart' ? 'spin-icon' : undefined} /> Restart
+                            </button>
+                            <button type="button" disabled={actionDisabled || !hasComposeSettings || entry.container.state !== 'running'} onClick={() => void handleImageUpdate(entry)}>
+                              <Download size={14} /> Update
+                            </button>
+                            <button type="button" className="danger-menu-item" disabled={actionDisabled || !canControlContainer(entry.container, 'stop')} onClick={() => void handleContainerAction(entry, 'stop')}>
+                              {pendingAction === 'stop' ? <RefreshCw size={14} className="spin-icon" /> : <Square size={14} />} Stop
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
-                    <span className={`container-app-status ${container.state}`}>{container.state}</span>
+                    {!external && <span className={`container-app-status ${entry.container.state}`}>{entry.container.state}</span>}
                   </article>
                 );
               })}
@@ -686,16 +852,15 @@ function ContainerListing({
         ) : (
           <div className="container-table">
           <div className={`container-row header ${showServer ? 'with-server' : ''}`}>
-            {showServer && <span>Server</span>}<span>Name</span><span>Image</span><span>Status</span><span>Actions</span>
+            {showServer && <span>Server</span>}<span>Name</span><span>{externalEntries?.length ? 'Image / URL' : 'Image'}</span><span>Status</span><span>Actions</span>
           </div>
           {entries.map((entry) => {
             const { server, container } = entry;
             const key = containerEntryKey(entry);
             const overrideUrl = urlOverrides[containerOverrideKey(server.id, container.name)];
-            const inferredUrl = containerUrl(server, container);
-            const url = overrideUrl ?? inferredUrl;
-            const showUrlOverrideControl = !inferredUrl;
-            const pendingAction = pendingActions[key];
+            const url = containerUrl(server, container, overrideUrl);
+            const showUrlOverrideControl = !containerUrl(server, container) || Boolean(overrideUrl);
+            const pendingAction = pendingActions[containerOverrideKey(server.id, container.name)];
             const logsPending = pendingLogsId === key;
             const actionDisabled = Boolean(pendingAction);
             const hasComposeSettings = Boolean(container.composeConfigFiles?.length);
@@ -727,6 +892,7 @@ function ContainerListing({
                   ) : (
                     <span className="container-name" title={`${container.name} (${container.id})`}>{container.name}</span>
                   )}
+                  <ContainerUpdateProgress action={pendingAction} name={container.name} />
                 </span>
                 <span title={container.image}>{container.image}</span>
                 <strong className={`container-status ${container.state}`}>{container.status}</strong>
@@ -778,6 +944,15 @@ function ContainerListing({
                   </button>
                   <button
                     type="button"
+                    className="container-action app-visibility"
+                    title={`Update ${container.name}`}
+                    disabled={actionDisabled || !hasComposeSettings || container.state !== 'running'}
+                    onClick={() => void handleImageUpdate(entry)}
+                  >
+                    {(pendingAction === 'checking-image' || pendingAction === 'recreating') ? <RefreshCw size={14} className="spin-icon" /> : <Download size={14} />}
+                  </button>
+                  <button
+                    type="button"
                     className={`container-action restart ${pendingAction === 'restart' ? 'pending' : ''}`}
                     title={`Reset ${container.name}`}
                     disabled={actionDisabled || !canControlContainer(container, 'restart')}
@@ -789,6 +964,18 @@ function ContainerListing({
               </div>
             );
           })}
+          {externalEntries?.map((entry) => (
+            <div className="container-row with-server" key={entry.id}>
+              <span className="container-server-cell external-app-source" title="External app"><Link2 size={14} /> External</span>
+              <span className="container-name-cell"><a className="container-name-link" href={entry.app.url} target="_blank" rel="noopener noreferrer">{entry.app.title}</a></span>
+              <span title={entry.app.url}>{entry.app.url}</span>
+              <span aria-label="No container status">—</span>
+              <span className="container-actions">
+                <button type="button" className="container-action" title={`Edit ${entry.app.title}`} onClick={() => onEditExternal?.(entry)}><Edit3 size={14} /></button>
+                <button type="button" className="container-action" title={`Remove ${entry.app.title}`} onClick={() => onRemoveExternal?.(entry)}><Trash2 size={14} /></button>
+              </span>
+            </div>
+          ))}
           </div>
         )}
       {logsState && (
@@ -813,7 +1000,7 @@ function ContainerListing({
               >
                 <RefreshCw size={14} /> Refresh
               </button>
-              <button type="button" className="icon-command" title="Close logs" onClick={() => setLogsState(undefined)}>
+              <button type="button" className="icon-command" title="Close logs" onClick={closeLogs}>
                 <XCircle size={15} />
               </button>
             </div>
@@ -822,7 +1009,7 @@ function ContainerListing({
         </section>
       )}
       {composeState && (
-        <div className="compose-modal-backdrop" onClick={() => !composeState.saving && setComposeState(undefined)}>
+        <div className="compose-modal-backdrop" onClick={() => { if (!composeState.saving) { closeCompose(); } }}>
           <section className="compose-modal" role="dialog" aria-modal="true" aria-label={`${composeState.containerName} settings`} onClick={(event) => event.stopPropagation()}>
             <div className="compose-modal-heading">
               <div>
@@ -851,7 +1038,7 @@ function ContainerListing({
                 >
                   {composeState.saving ? <RefreshCw size={14} className="spin-icon" /> : <Save size={14} />} Save & Apply
                 </button>
-                <button type="button" className="icon-command" title="Close settings" disabled={composeState.saving} onClick={() => setComposeState(undefined)}>
+                <button type="button" className="icon-command" title="Close settings" disabled={composeState.saving} onClick={closeCompose}>
                   <XCircle size={15} />
                 </button>
               </div>
@@ -879,6 +1066,14 @@ function ContainerListing({
   );
 }
 
+function AppIcon({ name, url }: { name: string; url?: string }) {
+  const [failedUrl, setFailedUrl] = useState('');
+  if (url && url !== failedUrl) {
+    return <img src={url} alt="" loading="lazy" draggable={false} onError={() => setFailedUrl(url)} />;
+  }
+  return <span>{containerInitials(name)}</span>;
+}
+
 function containerInitials(name: string): string {
   const words = name
     .replace(/[-_.]+/g, ' ')
@@ -903,11 +1098,13 @@ function containerAccent(name: string): string {
   return palette[hash % palette.length];
 }
 
-function containerEntryKey(entry: ContainerEntry): string {
+function containerEntryKey(entry: AppEntry): string {
+  if ('app' in entry) return 'external:' + entry.id;
   return entry.server.id + ':' + entry.container.id;
 }
 
-function containerAppOrderKey(entry: ContainerEntry): string {
+function containerAppOrderKey(entry: AppEntry): string {
+  if ('app' in entry) return containerEntryKey(entry);
   if (entry.container.composeProject && entry.container.composeService) {
     return entry.server.id + ':compose:' + entry.container.composeProject + '/' + entry.container.composeService;
   }
@@ -923,7 +1120,7 @@ function containerOrderContextKey(serverId: string): string {
   return 'server:' + serverId;
 }
 
-function orderContainerEntries(entries: ContainerEntry[], order: string[]): ContainerEntry[] {
+function orderContainerEntries(entries: AppEntry[], order: string[]): AppEntry[] {
   if (!order.length) {
     return entries;
   }
@@ -931,7 +1128,7 @@ function orderContainerEntries(entries: ContainerEntry[], order: string[]): Cont
   const entriesByStableKey = new Map(entries.map((entry) => [containerAppOrderKey(entry), entry]));
   const entriesByLegacyKey = new Map(entries.map((entry) => [containerEntryKey(entry), entry]));
   const orderedKeys = new Set<string>();
-  const orderedEntries: ContainerEntry[] = [];
+  const orderedEntries: AppEntry[] = [];
 
   for (const key of order) {
     const entry = entriesByStableKey.get(key) ?? entriesByLegacyKey.get(key);

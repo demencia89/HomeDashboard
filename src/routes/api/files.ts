@@ -219,7 +219,12 @@ function readdir(sftp: SFTPWrapper, directory: string): Promise<FileItem[]> {
   });
 }
 
-function readRemoteFile(sftp: SFTPWrapper, filePath: string, maxBytes?: number): Promise<Buffer> {
+async function readRemoteFile(sftp: SFTPWrapper, filePath: string, maxBytes?: number): Promise<Buffer> {
+  if (maxBytes) {
+    const stat = await statRemote(sftp, filePath);
+    assertMaxBytes(stat.size, maxBytes, 'File');
+  }
+
   return withSftpOperation('SFTP readFile', (done) => {
     sftp.readFile(filePath, (error, buffer) => {
       if (error) {

@@ -64,8 +64,16 @@ export function decryptPassword(encryptedData: string, iv: string, authTag: stri
 }
 
 function getEncryptionKey(): Buffer {
-  return scryptSync(getMasterSecret(), KDF_SALT, KEY_BYTES);
+  const secret = getMasterSecret();
+
+  if (!cachedKey || cachedKey.secret !== secret) {
+    cachedKey = { secret, key: scryptSync(secret, KDF_SALT, KEY_BYTES) };
+  }
+
+  return cachedKey.key;
 }
+
+let cachedKey: { secret: string; key: Buffer } | null = null;
 
 function getMasterSecret(): string {
   const envSecret = process.env.ENCRYPTION_KEY?.trim();

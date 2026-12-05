@@ -35,10 +35,11 @@ import { readSessionRecord, writeSessionRecord } from './lib/storage';
 import {
   APP_THEME_LABELS,
   APP_THEMES_ORDER,
+  buildPreferencesPatch,
   defaultAppPreferences,
   fetchPreferences,
   normalizeAppPreferences,
-  savePreferences,
+  savePreferencesPatch,
   updateContainerPreferences,
 } from './lib/preferences';
 import { runLayoutTransition } from './lib/viewTransition';
@@ -95,6 +96,8 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const lastSavedPreferencesRef = useRef('');
+  const preferencesLoadSucceededRef = useRef(false);
+  const preferencesRef = useRef(preferences);
   const metricsSocketRef = useRef<WebSocket | null>(null);
 
   const orderedServers = useMemo(() => orderServers(servers, preferences.serverOrder), [preferences.serverOrder, servers]);
@@ -180,6 +183,40 @@ function App() {
     updatePreferences((current) => ({ ...current, [key]: value }));
   }, [updatePreferences]);
 
+  const handlePreferredTemperatureChange = useCallback((value: Record<string, string>) => {
+    setPreferenceField('defaultTemperatureReadingByServer', value);
+  }, [setPreferenceField]);
+
+  const flushPreferencesSnapshot = useCallback(async (snapshot: AppPreferences, options: { keepalive?: boolean } = {}) => {
+    const previousSerialized = lastSavedPreferencesRef.current;
+
+    if (!previousSerialized) {
+      return;
+    }
+
+    let previous: AppPreferences;
+
+    try {
+      previous = normalizeAppPreferences(JSON.parse(previousSerialized) as unknown);
+    } catch {
+      previous = defaultAppPreferences();
+    }
+
+    const patch = buildPreferencesPatch(previous, snapshot);
+
+    if (Object.keys(patch).length === 0) {
+      lastSavedPreferencesRef.current = JSON.stringify(snapshot);
+      return;
+    }
+
+    try {
+      await savePreferencesPatch(patch, { keepalive: options.keepalive === true });
+      lastSavedPreferencesRef.current = JSON.stringify(snapshot);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Unable to save preferences.');
+    }
+  }, []);
+
   const checkForUpdates = useCallback(async () => {
     setCheckingForUpdates(true);
 
@@ -246,6 +283,7 @@ function App() {
         }
 
         lastSavedPreferencesRef.current = JSON.stringify(serverPreferences);
+        preferencesLoadSucceededRef.current = true;
         setPreferences(serverPreferences);
         setPreferencesLoaded(true);
       })
@@ -278,7 +316,11 @@ function App() {
   }, [preferences.theme]);
 
   useEffect(() => {
-    if (!preferencesLoaded) {
+    preferencesRef.current = preferences;
+  }, [preferences]);
+
+  useEffect(() => {
+    if (!preferencesLoaded || !preferencesLoadSucceededRef.current) {
       return;
     }
 
@@ -288,18 +330,33 @@ function App() {
       return;
     }
 
+    const snapshot = preferences;
     const timeout = window.setTimeout(() => {
-      void savePreferences(preferences)
-        .then((savedPreferences) => {
-          lastSavedPreferencesRef.current = JSON.stringify(savedPreferences);
-        })
-        .catch((error) => {
-          setMessage(error instanceof Error ? error.message : 'Unable to save preferences.');
-        });
+      void flushPreferencesSnapshot(snapshot);
     }, 500);
 
     return () => window.clearTimeout(timeout);
-  }, [preferences, preferencesLoaded]);
+  }, [flushPreferencesSnapshot, preferences, preferencesLoaded]);
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      if (!preferencesLoadSucceededRef.current) {
+        return;
+      }
+
+      const snapshot = preferencesRef.current;
+
+      if (JSON.stringify(snapshot) === lastSavedPreferencesRef.current) {
+        return;
+      }
+
+      void flushPreferencesSnapshot(snapshot, { keepalive: true });
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, [flushPreferencesSnapshot]);
 
   const activeMetricServerIds = useMemo(() => {
     if (selectedId) {
@@ -575,12 +632,24 @@ function App() {
 
       setMetricsByServer((current) => removeRecordKey(current, selectedServer.id));
       setServerViewByServer((current) => removeRecordKey(current, selectedServer.id));
+      const deletedServerPrefix = selectedServer.id + ':';
+      const deletedOrderContext = 'server:' + selectedServer.id;
+      const stripContainerKeys = <Value,>(record: Record<string, Value>): Record<string, Value> => (
+        Object.fromEntries(Object.entries(record).filter(([key]) => !key.startsWith(deletedServerPrefix)))
+      );
       updatePreferences((current) => ({
         ...current,
         userMountsOnlyByServer: removeRecordKey(current.userMountsOnlyByServer, selectedServer.id),
         defaultDiskMountByServer: removeRecordKey(current.defaultDiskMountByServer, selectedServer.id),
         overviewSectionsByServer: removeRecordKey(current.overviewSectionsByServer, selectedServer.id),
         defaultTemperatureReadingByServer: removeRecordKey(current.defaultTemperatureReadingByServer, selectedServer.id),
+        containers: {
+          ...current.containers,
+          urlOverrides: stripContainerKeys(current.containers.urlOverrides),
+          iconOverrides: stripContainerKeys(current.containers.iconOverrides),
+          hiddenByContainer: stripContainerKeys(current.containers.hiddenByContainer),
+          appOrderByContext: removeRecordKey(current.containers.appOrderByContext, deletedOrderContext),
+        },
       }));
       await loadServers();
       startCreate();
@@ -696,7 +765,7 @@ function App() {
           showMetricControls={viewUsesMetrics(activeView)}
           onRefreshRateChange={(value) => setPreferenceField('serverRefreshRate', value)}
           preferredTemperatureByServer={preferences.defaultTemperatureReadingByServer}
-          onPreferredTemperatureChange={(value) => setPreferenceField('defaultTemperatureReadingByServer', value)}
+          onPreferredTemperatureChange={handlePreferredTemperatureChange}
           onRefreshMetrics={() => void loadMetrics(selectedServer.id)}
           metricsRefreshing={Boolean(refreshingMetricsByServer[selectedServer.id])}
           onBack={showFleet}
@@ -761,7 +830,7 @@ function App() {
                   defaultDiskMountByServer={preferences.defaultDiskMountByServer}
                   onRefreshRateChange={(value) => setPreferenceField('fleetRefreshRate', value)}
                   onMetricModeChange={(value) => setPreferenceField('fleetMetricMode', value)}
-                  onPreferredTemperatureChange={(value) => setPreferenceField('defaultTemperatureReadingByServer', value)}
+                  onPreferredTemperatureChange={handlePreferredTemperatureChange}
                   onSelect={selectServer}
                   onRefreshMetrics={loadMetricsForServers}
                   onReorder={reorderServers}
@@ -773,7 +842,7 @@ function App() {
             </div>
             <TerminalSessions servers={orderedServers} activeServerId={selectedId} visible={activeView === 'terminal'} />
             <div className={activeView === 'vnc' ? 'view-pane' : 'view-pane hidden'}>
-              <VncPanel server={selectedServer} visible={activeView === 'vnc'} />
+              <VncPanel key={selectedServer?.id} server={selectedServer} visible={activeView === 'vnc'} />
             </div>
             <div className={activeView === 'services' ? 'view-pane' : 'view-pane hidden'}>
               <ServicesPanel server={selectedServer} visible={activeView === 'services'} />

@@ -71,14 +71,10 @@ function decodeBasicCredentials(value: string): { username: string; password: st
 }
 
 function timingSafeEqual(actual: string, expected: string): boolean {
-  const actualBuffer = Buffer.from(actual);
-  const expectedBuffer = Buffer.from(expected);
+  const actualDigest = crypto.createHash('sha256').update(actual, 'utf8').digest();
+  const expectedDigest = crypto.createHash('sha256').update(expected, 'utf8').digest();
 
-  if (actualBuffer.length !== expectedBuffer.length) {
-    return false;
-  }
-
-  return crypto.timingSafeEqual(actualBuffer, expectedBuffer);
+  return crypto.timingSafeEqual(actualDigest, expectedDigest);
 }
 
 async function rejectUnauthorized(reply: FastifyReply): Promise<void> {

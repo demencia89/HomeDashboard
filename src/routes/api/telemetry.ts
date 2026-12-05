@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
-import { controlDockerContainer, getDockerComposeFile, getDockerContainerLogs, isDockerContainerAction, updateDockerComposeFile } from '../../services/dockerService.js';
+import { controlDockerContainer, getDockerComposeFile, getDockerContainerLogs, isDockerContainerAction, updateDockerServiceImage, updateDockerComposeFile } from '../../services/dockerService.js';
 import { MetricsStreamHub } from '../../services/metricsStreamService.js';
 import { getNethogsSnapshot } from '../../services/networkService.js';
 import { killProcess } from '../../services/processService.js';
@@ -197,6 +197,20 @@ export const telemetryRoutes: FastifyPluginAsync<TelemetryRoutesOptions> = async
     });
   });
 
+  fastify.post<{ Params: { id: string; containerId: string }; Body: { expectedImage?: string } }>(
+    '/api/servers/:id/containers/:containerId/image-update',
+    { schema: { body: { type: 'object', properties: { expectedImage: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' } }, additionalProperties: false } } },
+    async (request, reply) => {
+      const { id, containerId } = request.params;
+      try {
+        return await updateDockerServiceImage(store, keyStore, id, containerId, request.body.expectedImage);
+      } catch (error) {
+        logRouteError(request.log, 'Container image update failed', { serverId: id, containerId, error: redactedError(error) });
+        return reply.code(400).send({ message: publicDockerError(error, 'Image update failed. Check registry access and Docker Compose on this host.') });
+      }
+    },
+  );
+
   fastify.get<{ Params: { id: string; containerId: string } }>('/api/servers/:id/containers/:containerId/compose', async (request, reply) => {
     let result;
 
@@ -282,6 +296,17 @@ function publicDockerError(error: unknown, fallback: string): string {
       'containerId must be a valid Docker container id or name.',
       'Docker Compose content cannot be empty.',
       'Docker Compose content is too large.',
+      'Docker Compose working directory is not allowed.',
+      'Docker Compose file is outside the allowed project directory.',
+      'Docker Compose file must be .yml or .yaml.',
+      'Docker is not accessible on this server.',
+      'Unable to read the Docker Compose file.',
+      'An image update is already in progress for this service.',
+      'Image updates require a Compose service with a registry image and no local build.',
+      'The Compose configuration has changed since deployment. Review it in Settings first.',
+      'The image changed after the update check. Check again to review it.',
+      'Select a running, single-container Compose service and try again.',
+      'Compose finished, but the replacement could not be verified. Check the service logs.',
     ],
   });
 }

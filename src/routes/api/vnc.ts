@@ -363,12 +363,35 @@ async function openVncConnection(
   });
 }
 
+const VNC_BRIDGE_CONNECT_TIMEOUT_MS = 10_000;
+
 function openLocalTcpConnection(host: string, port: number): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const socket = net.connect({ host, port });
+    let settled = false;
 
-    socket.once('connect', () => resolve(socket));
-    socket.once('error', reject);
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        socket.destroy();
+        reject(new Error('VNC bridge connection timed out.'));
+      }
+    }, VNC_BRIDGE_CONNECT_TIMEOUT_MS);
+
+    socket.once('connect', () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(socket);
+      }
+    });
+    socket.once('error', (error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
   });
 }
 

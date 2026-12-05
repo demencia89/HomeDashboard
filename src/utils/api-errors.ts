@@ -19,7 +19,7 @@ const WINDOWS_PATH_PATTERN = /[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\?)+/g;
 const PRIVATE_KEY_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
 
 export function publicErrorMessage(value: unknown, options: PublicMessageOptions): string {
-  const message = errorMessage(value);
+  const message = errorMessage(value).trim();
 
   if (!message) {
     return options.fallback;
@@ -109,7 +109,7 @@ function redactValue(value: unknown): unknown {
   return value;
 }
 
-function redactText(value: string): string {
+export function redactText(value: string): string {
   return value
     .replace(PRIVATE_KEY_PATTERN, '[redacted-private-key]')
     .replace(WINDOWS_PATH_PATTERN, '[redacted-path]')

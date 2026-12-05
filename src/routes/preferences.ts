@@ -21,7 +21,11 @@ export const preferenceRoutes: FastifyPluginAsync<PreferenceRoutesOptions> = asy
 
   fastify.put('/api/preferences', async (request, reply) => {
     try {
-      return await store.replacePreferences(request.body ?? {});
+      if (request.body === undefined) {
+        throw new Error('Preferences body is required.');
+      }
+
+      return await store.replacePreferences(request.body);
     } catch (error) {
       logRouteError(request.log, 'Invalid preferences replace request', { error: redactedError(error) });
       return reply.code(400).send({
@@ -33,7 +37,11 @@ export const preferenceRoutes: FastifyPluginAsync<PreferenceRoutesOptions> = asy
 
   fastify.patch('/api/preferences', async (request, reply) => {
     try {
-      return await store.patchPreferences(request.body ?? {});
+      if (request.body === undefined) {
+        throw new Error('Preferences patch body is required.');
+      }
+
+      return await store.patchPreferences(request.body);
     } catch (error) {
       logRouteError(request.log, 'Invalid preferences patch request', { error: redactedError(error) });
       return reply.code(400).send({

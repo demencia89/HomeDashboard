@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Code2, Plus, Settings2, Trash2 } from 'lucide-react';
 import type { ComposeKeyValue, ComposeMount, ComposePort, EditableComposeService } from '../lib/compose';
 import { parseDockerCompose, updateDockerComposeService } from '../lib/compose';
@@ -18,6 +18,7 @@ const PORT_PROTOCOLS = ['TCP', 'UDP'];
 export function ComposeSettingsEditor({ content, serviceName, onChange }: ComposeSettingsEditorProps) {
   const [mode, setMode] = useState<ComposeEditorMode>('settings');
   const [selectedServiceName, setSelectedServiceName] = useState(serviceName ?? '');
+  const settingsLossAcknowledgedRef = useRef(false);
   const parsed = useMemo(() => parseDockerCompose(content), [content]);
 
   useEffect(() => {
@@ -53,6 +54,18 @@ export function ComposeSettingsEditor({ content, serviceName, onChange }: Compos
   }
 
   const patchSelectedService = (patch: Partial<EditableComposeService>) => {
+    if (!settingsLossAcknowledgedRef.current) {
+      const acknowledged = window.confirm(
+        'Settings mode rewrites the whole compose file, which permanently removes comments, formatting, and YAML anchors. Use Raw mode to preserve the file exactly. Continue with Settings mode?',
+      );
+
+      if (!acknowledged) {
+        return;
+      }
+
+      settingsLossAcknowledgedRef.current = true;
+    }
+
     onChange(updateDockerComposeService(content, selectedService.name, { ...selectedService, ...patch }));
   };
 

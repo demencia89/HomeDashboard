@@ -1,7 +1,10 @@
 import type { ContainerMetric, DockerContainerAction, ServerProfile } from '../types';
+import { isWebLink as isSafeContainerUrl } from '../../../src/types/external-apps';
+
+export { isSafeContainerUrl };
 
 export function containerUrl(server: ServerProfile, container: ContainerMetric, overrideUrl?: string): string | undefined {
-  if (overrideUrl) {
+  if (overrideUrl && isSafeContainerUrl(overrideUrl)) {
     return overrideUrl;
   }
 
@@ -83,6 +86,15 @@ function normalizeHttpUrl(value: string): string | undefined {
 
 export function containerOverrideKey(serverId: string, containerName: string): string {
   return serverId + ':' + containerName;
+}
+
+export function containerIconUrl(overrideIcon?: string): string | undefined {
+  return overrideIcon && isSafeContainerUrl(overrideIcon) ? overrideIcon : undefined;
+}
+
+export function mergeContainerAppOrder(stored: string[] | undefined, nextOrder: string[]): string[] {
+  const nextKeys = new Set(nextOrder);
+  return [...nextOrder, ...(stored ?? []).filter((key) => !nextKeys.has(key))];
 }
 
 export function canControlContainer(container: ContainerMetric, action: DockerContainerAction): boolean {

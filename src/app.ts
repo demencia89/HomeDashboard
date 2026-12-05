@@ -44,6 +44,7 @@ export async function buildApp() {
   const webSocketToken = createWebSocketToken();
 
   await keyStore.init();
+  await keyStore.removeStaleTempFiles();
   await store.init();
 
   registerSecurityHeaders(app);
@@ -70,7 +71,7 @@ export async function buildApp() {
   await app.register(cors, {
     origin: CORS_ORIGIN,
   });
-  await app.register(websocket);
+  await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
   registerBasicAuth(app, {
     username: AUTH_USERNAME,
     password: AUTH_PASSWORD,

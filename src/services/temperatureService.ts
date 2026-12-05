@@ -15,6 +15,7 @@ export interface TemperatureSnapshot {
 export interface TemperatureReading {
   source: string;
   label: string;
+  description?: string;
   celsius: number;
   maxCelsius?: number;
   criticalCelsius?: number;
@@ -73,11 +74,57 @@ done
 if command -v vcgencmd >/dev/null 2>&1; then
   vcgencmd measure_temp 2>/dev/null | sed -n "s/^temp=\\([0-9.]*\\).*$/raspberry-pi\\tvcgencmd temp\\t\\1\\t\\t\\t\\tvcgencmd/p"
 fi
+
+# A guest can expose externally sampled temperatures as label<TAB>degrees Celsius.
+# Follow the configured link so freshness is checked on the sample itself.
+sample=/etc/home-dashboard/temperature.tsv
+if [ -f "$sample" ] && [ -r "$sample" ]; then
+  find -L "$sample" -type f -mmin -2 -size -8193c -exec awk -F '\\t' '
+    NF == 2 && length($1) && $2 ~ /^-?[0-9]+([.][0-9]+)?$/ && $2 >= -100 && $2 <= 200 {
+      printf "sensor\\t%s\\t%s\\n", $1, $2
+    }
+  ' {} \\;
+fi
+`.trim();
+}
+
+function buildDetailedTemperatureCommand(): string {
+  return `
+read_sensors() {
+${buildRawTemperatureCommand()}
+}
+descriptions="$HOME/.config/home-dashboard/temperature-descriptions.tsv"
+if [ ! -r "$descriptions" ]; then
+  read_sensors
+else
+  tab="$(printf '\\t')"
+  read_sensors | while IFS= read -r row; do
+    case "$row" in
+      hwmon"$tab"*|thermal"$tab"*)
+        fields="\${row#*"$tab"}"
+        label="\${fields%%"$tab"*}"
+        input="\${row##*"$tab"}"
+        device_model="\${input%/*}/device/model"
+        if [ -r "$device_model" ] && read -r model < "$device_model"; then
+          identity="$model/\${input##*/}"
+        else
+          identity="$(readlink -f "$input" 2>/dev/null)" || identity="$input"
+        fi
+        # Match the original label and a device path or model/channel glob.
+        while IFS="$tab" read -r expected pattern description; do
+          [ "$label" = "$expected" ] || continue
+          case "$identity" in $pattern) row="$row$tab$description"; break ;; esac
+        done < "$descriptions"
+        ;;
+    esac
+    printf '%s\\n' "$row"
+  done
+fi
 `.trim();
 }
 
 export function buildTemperatureCommand(): string {
-  return `/bin/sh -lc ${shellQuote(buildRawTemperatureCommand())}`;
+  return `/bin/sh -lc ${shellQuote(buildDetailedTemperatureCommand())}`;
 }
 
 export async function getTemperatureSnapshot(store: ServerProfileStore, keyStore: KeyStore, serverId: string): Promise<TemperatureSnapshot> {
@@ -116,7 +163,7 @@ export function parseTemperatureReadings(raw: string): TemperatureReading[] {
     .filter(Boolean)
     .flatMap((line) => {
       const columns = line.split('\t');
-      const [source = 'sensor', label = 'temperature', value = '', max = '', critical = '', status = '', path = ''] = columns.length === 2
+      const [source = 'sensor', label = 'temperature', value = '', max = '', critical = '', status = '', path = '', description = ''] = columns.length === 2
         ? ['sensor', columns[0], columns[1], '', '', '', '']
         : columns;
       const celsius = parseTemperatureValue(value);
@@ -148,6 +195,9 @@ export function parseTemperatureReadings(raw: string): TemperatureReading[] {
       if (path.trim()) {
         reading.path = path.trim();
       }
+      if (description.trim()) {
+        reading.description = description.trim();
+      }
 
       return [reading];
     })
@@ -169,7 +219,7 @@ function getLocalTemperatureOutput(): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       '/bin/sh',
-      ['-lc', buildRawTemperatureCommand()],
+      ['-lc', buildDetailedTemperatureCommand()],
       { timeout: TEMPERATURE_TIMEOUT_MS, maxBuffer: TEMPERATURE_MAX_BUFFER_BYTES },
       (error, stdout, stderr) => {
         if (error) {

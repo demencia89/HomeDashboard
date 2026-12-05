@@ -149,7 +149,11 @@ while [ -z "\${WAYLAND_DISPLAY:-}" ]; do
 
   sleep 2
 done
-exec /usr/bin/wayvnc -r -R 127.0.0.1 5900
+if /usr/bin/wayvnc --help 2>&1 | grep -q -- '--disable-resizing'; then
+  exec /usr/bin/wayvnc -r -R 127.0.0.1 5900
+else
+  exec /usr/bin/wayvnc -r 127.0.0.1 5900
+fi
 `;
 
 export async function getVncSetupInfo(
@@ -224,11 +228,13 @@ export function buildVncSetupInfo(detection: VncSetupDetection): VncSetupInfo {
       'Installs wayvnc and binds it to 127.0.0.1:5900 for the dashboard SSH tunnel.',
       'Designed for wlroots Wayland compositors such as Hyprland, Sway, river, wayfire, labwc, and niri.',
       'wayvnc must run as the desktop user. The setup installs a user systemd service and a launcher that finds the active Wayland socket.',
+      'The VNC listener has no password; loopback binding plus the SSH tunnel is the only protection, so treat other local users on the target host as able to view the desktop.',
       'The install button uses sudo -n for package installation, so it requires passwordless sudo. If that fails, copy the commands and run them in a terminal.',
     ]
     : [
       'Installs x11vnc and binds it to 127.0.0.1:5900 for the dashboard SSH tunnel.',
       'Works with an existing X11 desktop session on display :0; native Wayland sessions should use wayvnc or the desktop environment remote-desktop service instead.',
+      'The VNC listener has no password; loopback binding plus the SSH tunnel is the only protection, so treat other local users on the target host as able to view the desktop.',
       'The install button uses sudo -n, so it requires passwordless sudo. If that fails, copy the commands and run them in a terminal.',
     ];
 

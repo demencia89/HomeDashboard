@@ -5,6 +5,7 @@ import type { ConnectConfig } from 'ssh2';
 import type { KeyStore } from '../storage/key-store.js';
 import type { ServerProfileStore } from './sshConnection.js';
 import { execSshText, normalizeSshError, resolveSshTarget, shellQuote, SSH_READY_TIMEOUT_MS, withSshClient } from './sshConnection.js';
+import { getSshHostKeyStore } from './sshHostKeys.js';
 
 export interface ConnectionTestResult {
   online: boolean;
@@ -14,6 +15,7 @@ export interface ConnectionTestResult {
   os?: string;
   shell?: string;
   authMethod?: 'password' | 'privateKey';
+  hostKeyFingerprint?: string;
   error?: string;
 }
 
@@ -36,6 +38,7 @@ export async function testConnection(store: ServerProfileStore, keyStore: KeySto
       os: parsed.OS,
       shell: parsed.SHELL,
       authMethod: target.profile.authMethod,
+      hostKeyFingerprint: await readTrustedHostKeyFingerprint(target.connectConfig, target.profile),
     };
   } catch (error) {
     return {
@@ -75,6 +78,17 @@ function runLocalShell(command: string): Promise<string> {
       resolve(error ? '' : stdout);
     });
   });
+}
+
+async function readTrustedHostKeyFingerprint(connectConfig: ConnectConfig, profile: { host: string; port: number }): Promise<string | undefined> {
+  const host = typeof connectConfig.host === 'string' ? connectConfig.host : profile.host;
+  const port = typeof connectConfig.port === 'number' ? connectConfig.port : profile.port;
+
+  try {
+    return await getSshHostKeyStore().getFingerprint(host, port);
+  } catch {
+    return undefined;
+  }
 }
 
 function parseConnectionTest(raw: string): Record<string, string> {

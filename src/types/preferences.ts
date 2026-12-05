@@ -1,3 +1,5 @@
+import { normalizeExternalApps, type ExternalApp } from './external-apps.js';
+
 export type AppTheme = 'neo' | 'minimal' | 'dracula' | 'catppuccin' | 'solarized' | 'nord' | 'gruvbox' | 'tokyo-night' | 'one-dark';
 export type RefreshRate = 0 | 5000 | 10000 | 30000 | 60000;
 export type FleetMetricMode = 'bars' | 'gauges';
@@ -10,6 +12,7 @@ export interface OverviewSectionPreferences {
 }
 
 export interface ContainerPreferences {
+  externalApps: Record<string, ExternalApp>;
   urlOverrides: Record<string, string>;
   iconOverrides: Record<string, string>;
   viewMode: ContainerViewMode;
@@ -49,6 +52,7 @@ export function defaultAppPreferences(): AppPreferences {
     overviewSectionsByServer: {},
     defaultTemperatureReadingByServer: {},
     containers: {
+      externalApps: {},
       urlOverrides: {},
       iconOverrides: {},
       viewMode: 'table',
@@ -75,6 +79,7 @@ export function normalizeAppPreferences(value: unknown): AppPreferences {
     overviewSectionsByServer: normalizeOverviewSectionsByServer(source.overviewSectionsByServer),
     defaultTemperatureReadingByServer: normalizeStringRecord(source.defaultTemperatureReadingByServer),
     containers: {
+      externalApps: normalizeExternalApps(containers.externalApps),
       urlOverrides: normalizeStringRecord(containers.urlOverrides),
       iconOverrides: normalizeStringRecord(containers.iconOverrides),
       viewMode: containers.viewMode === 'apps' ? 'apps' : 'table',
@@ -85,6 +90,10 @@ export function normalizeAppPreferences(value: unknown): AppPreferences {
 }
 
 export function mergeAppPreferencesPatch(current: AppPreferences, patch: unknown): AppPreferences {
+  if (!isRecord(patch)) {
+    return normalizeAppPreferences(current);
+  }
+
   return normalizeAppPreferences(deepMerge(current, patch));
 }
 
@@ -158,7 +167,7 @@ function normalizeRefreshRate(value: unknown): RefreshRate {
 }
 
 function normalizeOverviewSectionsByServer(value: unknown): Record<string, OverviewSectionPreferences> {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || 'order' in value || 'hidden' in value) {
     return {};
   }
 

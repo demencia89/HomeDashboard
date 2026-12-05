@@ -73,13 +73,22 @@ export function FleetOverview({
     });
   }, []);
 
+  const preferredTemperatureByServerRef = useRef(preferredTemperatureByServer);
+
+  useEffect(() => {
+    preferredTemperatureByServerRef.current = preferredTemperatureByServer;
+  });
+
+  const preferredTemperatureSelectionKey = servers.map((server) => preferredTemperatureByServer[server.id] ?? '').join('|');
+
   const refreshTemperatureOverrides = useCallback(async () => {
     if (!servers.length) {
       return;
     }
 
+    const selections = preferredTemperatureByServerRef.current;
     await Promise.all(servers.map(async (server) => {
-      const selectedTemperatureKey = preferredTemperatureByServer[server.id];
+      const selectedTemperatureKey = selections[server.id];
 
       if (!selectedTemperatureKey) {
         setTemperatureOverride(server.id, undefined);
@@ -93,7 +102,7 @@ export function FleetOverview({
         setTemperatureOverride(server.id, undefined);
       }
     }));
-  }, [preferredTemperatureByServer, servers, setTemperatureOverride]);
+  }, [preferredTemperatureSelectionKey, servers, setTemperatureOverride]);
 
   useEffect(() => {
     void refreshTemperatureOverrides();
@@ -151,7 +160,10 @@ export function FleetOverview({
   const selectTemperatureReading = useCallback((server: ServerProfile, reading: TemperatureReading) => {
     const key = temperatureReadingKey(reading);
 
-    onPreferredTemperatureChange({ ...preferredTemperatureByServer, [server.id]: key });
+    if (preferredTemperatureByServer[server.id] !== key) {
+      onPreferredTemperatureChange({ ...preferredTemperatureByServer, [server.id]: key });
+    }
+
     setTemperatureOverride(server.id, reading);
   }, [onPreferredTemperatureChange, preferredTemperatureByServer, setTemperatureOverride]);
 
@@ -504,6 +516,19 @@ export function TemperatureDialog({
   const [snapshot, setSnapshot] = useState<TemperatureSnapshot | undefined>();
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
+  const [showDetails, setShowDetails] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const onSelectReadingRef = useRef(onSelectReading);
+
+  useEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  useEffect(() => {
+    onSelectReadingRef.current = onSelectReading;
+  });
 
   const loadTemperatures = useCallback(async () => {
     setLoading(true);
@@ -516,7 +541,7 @@ export function TemperatureDialog({
       if (selectedKey) {
         const selectedReading = findTemperatureReading(nextSnapshot.readings, selectedKey);
         if (selectedReading) {
-          onSelectReading(state.server, selectedReading);
+          onSelectReadingRef.current(state.server, selectedReading);
         }
       }
 
@@ -529,7 +554,7 @@ export function TemperatureDialog({
     } finally {
       setLoading(false);
     }
-  }, [onSelectReading, selectedKey, state.server]);
+  }, [selectedKey, state.server]);
 
   useEffect(() => {
     void loadTemperatures();
@@ -539,20 +564,24 @@ export function TemperatureDialog({
   const selectedReading = selectedKey ? findTemperatureReading(readings, selectedKey) : undefined;
 
   return (
-    <div className="temperature-modal-backdrop" onClick={onClose}>
-      <section
-        className="temperature-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="temperature-title"
-        onClick={(event) => event.stopPropagation()}
-      >
+    <dialog
+      ref={dialogRef}
+      className="temperature-modal-backdrop"
+      aria-labelledby="temperature-title"
+      onCancel={onClose}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <section className="temperature-modal">
         <div className="temperature-modal-heading">
           <div>
             <h3 id="temperature-title">{state.server.alias} Temperatures</h3>
             <span>{temperatureSummaryText(snapshot)}</span>
           </div>
           <div className="temperature-modal-actions">
+            <label className="check-control temperature-details-toggle">
+              <input type="checkbox" checked={showDetails} onChange={(event) => setShowDetails(event.target.checked)} />
+              Technical details
+            </label>
             <span className={selectedReading ? 'badge good' : 'badge neutral'}>{selectedReading ? 'Card sensor set' : 'Default sensor'}</span>
             <button type="button" className="icon-command temperature-close-command" title="Close temperatures" onClick={onClose}>
               <X size={16} />
@@ -584,42 +613,46 @@ export function TemperatureDialog({
             <RefreshCw size={15} className="spin-icon" /> Loading temperature sensors...
           </div>
         ) : readings.length ? (
-          <div className="temperature-table" role="table" aria-label="Temperature sensors">
-            <div className="temperature-row header" role="row">
-              <span>Show</span>
+          <div className="temperature-table">
+            <div className="temperature-row header" aria-hidden="true">
               <span>Sensor</span>
+              <span>Description</span>
               <span>Current</span>
-              <span>Max</span>
-              <span>Critical</span>
-              <span>Status</span>
-              <span>Source</span>
             </div>
-            {readings.map((reading) => {
-              const key = temperatureReadingKey(reading);
-              const selected = selectedKey === key;
+            <ul className="temperature-readings" aria-label="Temperature sensors">
+              {readings.map((reading) => {
+                const key = temperatureReadingKey(reading);
+                const selected = selectedKey === key;
 
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={selected ? 'temperature-row selected' : 'temperature-row'}
-                  role="row"
-                  title={`Show ${reading.label} on this server card`}
-                  onClick={() => onSelectReading(state.server, reading)}
-                >
-                  <span className="temperature-choice">{selected && <CheckCircle2 size={15} />}</span>
-                  <span>
-                    <strong>{reading.label}</strong>
-                    {reading.path && <small>{reading.path}</small>}
-                  </span>
-                  <span>{formatTemperature(reading.celsius)}</span>
-                  <span>{formatTemperature(reading.maxCelsius)}</span>
-                  <span>{formatTemperature(reading.criticalCelsius)}</span>
-                  <span>{reading.status ?? '--'}</span>
-                  <span>{reading.source}</span>
-                </button>
-              );
-            })}
+                return (
+                  <li key={key}>
+                    <button
+                      type="button"
+                      className={selected ? 'temperature-row selected' : 'temperature-row'}
+                      aria-pressed={selected}
+                      title={`Show ${reading.label} on this server card`}
+                      onClick={() => onSelectReading(state.server, reading)}
+                    >
+                      <span className="temperature-label">
+                        {selected && <CheckCircle2 className="temperature-choice" size={15} aria-hidden="true" />}
+                        <strong>{reading.label}</strong>
+                      </span>
+                      {reading.description && <span className="sensor-description">{reading.description}</span>}
+                      <strong className="temperature-current">{formatTemperature(reading.celsius)}</strong>
+                      {showDetails && (
+                        <span className="temperature-details">
+                          {reading.maxCelsius !== undefined && <span><b>Max</b> {formatTemperature(reading.maxCelsius)}</span>}
+                          {reading.criticalCelsius !== undefined && <span><b>Critical</b> {formatTemperature(reading.criticalCelsius)}</span>}
+                          {reading.status && <span><b>Status</b> {reading.status}</span>}
+                          <span><b>Source</b> {reading.source}</span>
+                          {reading.path && <span><b>Path</b> <code>{reading.path}</code></span>}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
         ) : (
           <div className="temperature-empty">
@@ -627,7 +660,7 @@ export function TemperatureDialog({
           </div>
         )}
       </section>
-    </div>
+    </dialog>
   );
 }
 

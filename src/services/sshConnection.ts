@@ -1,10 +1,19 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2';
 import type { ServerProfile } from '../types/server-profile.js';
 import type { KeyStore } from '../storage/key-store.js';
 import { DecryptionError, decryptPassword } from '../utils/crypto.js';
+import { redactText } from '../utils/api-errors.js';
+import {
+  createSshHostVerifier,
+  getSshHostKeyStore,
+  initialHostKeyVerificationState,
+  SshHostKeyMismatchError,
+} from './sshHostKeys.js';
 
 export const SSH_READY_TIMEOUT_MS = 5_000;
+export const SSH_EXEC_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 const DEFAULT_POOLED_SSH_IDLE_TIMEOUT_MS = 60_000;
 const DEFAULT_POOLED_SSH_MAX_LIFETIME_MS = 30 * 60_000;
 const sshClientQueues = new Map<string, Promise<void>>();
@@ -51,6 +60,7 @@ export interface SshExecOptions {
   timeoutMs?: number;
   label?: string;
   input?: string;
+  maxBufferBytes?: number;
 }
 
 export interface SshExecResult {
@@ -145,6 +155,13 @@ export function connectSsh(config: ConnectConfig): Promise<Client> {
   return new Promise((resolve, reject) => {
     const client = new Client();
     let settled = false;
+    const host = typeof config.host === 'string' ? config.host : 'unknown-host';
+    const port = typeof config.port === 'number' ? config.port : 22;
+    const hostKeyState = initialHostKeyVerificationState();
+    const verifiedConfig: ConnectConfig = {
+      ...config,
+      hostVerifier: createSshHostVerifier(getSshHostKeyStore(), host, port, hostKeyState, config.hostVerifier),
+    };
 
     const timer = setTimeout(() => {
       finish(new Error('SSH Connection Timeout or Refused'));
@@ -172,13 +189,25 @@ export function connectSsh(config: ConnectConfig): Promise<Client> {
     };
 
     const onReady = () => finish();
-    const onError = (error: Error) => finish(new Error(normalizeSshError(errorMessage(error))));
+    const onError = (error: Error) => {
+      if (hostKeyState.mismatched) {
+        finish(new SshHostKeyMismatchError(host, port, hostKeyState.fingerprint ?? 'unknown', hostKeyState.expectedFingerprint));
+        return;
+      }
+
+      if (!hostKeyState.verified && hostKeyState.storageError) {
+        finish(new Error(`Unable to verify the SSH host key for ${host}:${port}.`));
+        return;
+      }
+
+      finish(new Error(normalizeSshError(errorMessage(error))));
+    };
 
     client.once('ready', onReady);
     client.once('error', onError);
 
     try {
-      client.connect(config);
+      client.connect(verifiedConfig);
     } catch (error) {
       finish(error instanceof Error ? error : new Error('SSH Connection Timeout or Refused'));
     }
@@ -467,7 +496,27 @@ function sshQueueKey(connectConfig: ConnectConfig): string {
     connectConfig.host ?? 'localhost',
     connectConfig.port ?? 22,
     connectConfig.username ?? '',
+    credentialFingerprint(connectConfig),
   ].join(':');
+}
+
+function credentialFingerprint(connectConfig: ConnectConfig): string {
+  const hash = createHash('sha256');
+
+  if (typeof connectConfig.password === 'string') {
+    hash.update('password:', 'utf8');
+    hash.update(connectConfig.password, 'utf8');
+  } else if (typeof connectConfig.privateKey === 'string') {
+    hash.update('privateKey:', 'utf8');
+    hash.update(connectConfig.privateKey, 'utf8');
+  } else if (Buffer.isBuffer(connectConfig.privateKey)) {
+    hash.update('privateKey:', 'utf8');
+    hash.update(connectConfig.privateKey);
+  } else {
+    hash.update('no-credentials', 'utf8');
+  }
+
+  return hash.digest('hex').slice(0, 16);
 }
 
 function isRetryableSshError(error: unknown): boolean {
@@ -497,20 +546,33 @@ export function execSshText(client: Client, command: string, options: SshExecOpt
 export function execSshCommand(client: Client, command: string, options: SshExecOptions = {}): Promise<SshExecResult> {
   const timeoutMs = options.timeoutMs ?? SSH_READY_TIMEOUT_MS;
   const label = options.label ?? 'SSH command';
+  const maxBufferBytes = options.maxBufferBytes ?? SSH_EXEC_MAX_BUFFER_BYTES;
 
   return new Promise((resolve, reject) => {
     let settled = false;
     let stream: ClientChannel | undefined;
     let timer: ReturnType<typeof setTimeout>;
+    let bufferedBytes = 0;
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
 
     const onStdout = (chunk: Buffer) => {
-      stdout.push(Buffer.from(chunk));
+      pushChunk(stdout, chunk);
     };
 
     const onStderr = (chunk: Buffer) => {
-      stderr.push(Buffer.from(chunk));
+      pushChunk(stderr, chunk);
+    };
+
+    const pushChunk = (target: Buffer[], chunk: Buffer): void => {
+      bufferedBytes += chunk.length;
+
+      if (bufferedBytes > maxBufferBytes) {
+        settle(new Error(`${label} exceeded the output limit of ${maxBufferBytes} bytes.`), true);
+        return;
+      }
+
+      target.push(Buffer.from(chunk));
     };
 
     const onClientError = (error: Error) => {
@@ -580,6 +642,16 @@ export function execSshCommand(client: Client, command: string, options: SshExec
 
     try {
       client.exec(command, (error, channel) => {
+        if (settled) {
+          try {
+            channel?.destroy();
+          } catch {
+            // Best-effort cleanup only.
+          }
+
+          return;
+        }
+
         if (error) {
           settle(error, true);
           return;
@@ -670,7 +742,23 @@ export function normalizeSshError(message: string): string {
     return 'Decryption / Authentication failure';
   }
 
-  return message || 'SSH Connection Timeout or Refused';
+  if (normalized.includes('enoent') || normalized.includes('no such file')) {
+    return 'SSH key file could not be read.';
+  }
+
+  if (normalized.includes('eacces') || normalized.includes('eperm') || normalized.includes('permission denied')) {
+    return 'SSH key file is not accessible.';
+  }
+
+  if (normalized.includes('enospc') || normalized.includes('no space left')) {
+    return 'SSH operation failed: storage unavailable.';
+  }
+
+  if (normalized.includes('does not match the trusted fingerprint')) {
+    return message || 'SSH Connection Timeout or Refused';
+  }
+
+  return redactText(message) || 'SSH Connection Timeout or Refused';
 }
 
 function errorMessage(value: unknown): string {
@@ -717,6 +805,14 @@ function openSftpSession(client: Client): Promise<SFTPWrapper> {
 
     try {
       client.sftp((error, sftp) => {
+        if (settled) {
+          if (!error && sftp) {
+            closeSftpSession(sftp);
+          }
+
+          return;
+        }
+
         if (error) {
           settle(error, true);
           return;

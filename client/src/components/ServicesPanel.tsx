@@ -119,7 +119,7 @@ export function ServicesPanel({
       <div className="panel-toolbar">
         <div>
           <h3>Services</h3>
-          <span>{filteredServices.length} of {visibleServices.length} service{visibleServices.length === 1 ? '' : 's'}</span>
+          <span>{filteredServices.length} of {visibleServices.length} service{filteredServices.length === 1 ? '' : 's'}</span>
         </div>
         <div className="refresh-controls">
           <label className="check-control">

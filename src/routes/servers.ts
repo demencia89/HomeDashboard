@@ -4,7 +4,7 @@ import type { JsonStore } from '../storage/json-store.js';
 import type { KeyStore } from '../storage/key-store.js';
 import { ServerNotFoundError } from '../services/sshConnection.js';
 import { sanitizeServerProfile } from '../utils/publicProfile.js';
-import { logRouteError, publicErrorMessage, redactedError } from '../utils/api-errors.js';
+import { logRouteError, publicErrorMessage, redactText, redactedError } from '../utils/api-errors.js';
 
 interface ServerRoutesOptions {
   store: JsonStore;
@@ -64,7 +64,13 @@ export const serverRoutes: FastifyPluginAsync<ServerRoutesOptions> = async (fast
 
   fastify.post<{ Params: { id: string } }>('/api/servers/:id/test', async (request, reply) => {
     try {
-      return await testConnection(store, keyStore, request.params.id);
+      const result = await testConnection(store, keyStore, request.params.id);
+
+      if (!result.online && result.error) {
+        return { ...result, error: redactText(result.error) };
+      }
+
+      return result;
     } catch (error) {
       if (error instanceof ServerNotFoundError) {
         return reply.code(404).send({
@@ -113,12 +119,14 @@ export const serverRoutes: FastifyPluginAsync<ServerRoutesOptions> = async (fast
 const SERVER_PROFILE_ERROR_PATTERNS = [
   /^.+ is required\.$/,
   /^.+ must be a string\.$/,
+  /^.+ must be at most \d+ characters\.$/,
   /^.+ must be one of: [A-Za-z0-9, _.-]+\.$/,
   /^port must be an integer between 1 and 65535\.$/,
 ];
 
 const SERVER_PROFILE_ERROR_MESSAGES = [
   'privateKey can only be supplied when authMethod is "privateKey".',
+  'privateKeyName can only be supplied when authMethod is "privateKey".',
   'password is required when authMethod is "password".',
   'password can only be supplied when authMethod is "password".',
   'privateKeyName is required when authMethod is "privateKey".',

@@ -1,4 +1,5 @@
 import { defaultOverviewSectionOrder } from '../constants';
+import { normalizeExternalApps } from '../../../src/types/external-apps';
 import type { AppPreferences, AppTheme, ContainerPreferences, OverviewSectionId, OverviewSectionPreferences, RefreshRate } from '../types';
 
 const APP_THEMES: AppTheme[] = ['neo', 'minimal', 'solarized', 'nord', 'gruvbox', 'tokyo-night', 'one-dark', 'dracula', 'catppuccin'];
@@ -36,6 +37,7 @@ export function defaultAppPreferences(): AppPreferences {
 
 export function defaultContainerPreferences(): ContainerPreferences {
   return {
+    externalApps: {},
     urlOverrides: {},
     iconOverrides: {},
     viewMode: 'table',
@@ -55,11 +57,15 @@ export async function fetchPreferences(): Promise<AppPreferences> {
   return normalizeAppPreferences(body);
 }
 
-export async function savePreferences(preferences: AppPreferences): Promise<AppPreferences> {
+export async function savePreferencesPatch(
+  patch: Record<string, unknown>,
+  options: { keepalive?: boolean } = {},
+): Promise<AppPreferences> {
   const response = await fetch('/api/preferences', {
-    method: 'PUT',
+    method: 'PATCH',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(preferences),
+    body: JSON.stringify(patch),
+    keepalive: options.keepalive === true,
   });
   const body = await response.json();
 
@@ -68,6 +74,64 @@ export async function savePreferences(preferences: AppPreferences): Promise<AppP
   }
 
   return normalizeAppPreferences(body);
+}
+
+export function buildPreferencesPatch(previous: AppPreferences, next: AppPreferences): Record<string, unknown> {
+  return diffPreferenceValue(previous as unknown, next as unknown) ?? {};
+}
+
+function diffPreferenceValue(previous: unknown, next: unknown): Record<string, unknown> | null {
+  if (!isRecord(previous) || !isRecord(next)) {
+    return null;
+  }
+
+  const patch: Record<string, unknown> = {};
+  const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
+
+  for (const key of keys) {
+    const previousValue = previous[key];
+    const nextValue = next[key];
+
+    if (nextValue === undefined) {
+      // A removed record key must be sent as null so the server's deepMerge overwrites it and normalization drops it.
+      patch[key] = null;
+      continue;
+    }
+
+    const childPatch = diffPreferenceValue(previousValue, nextValue);
+
+    if (childPatch) {
+      if (Object.keys(childPatch).length > 0) {
+        patch[key] = childPatch;
+      }
+      continue;
+    }
+
+    if (!isDeepEqual(previousValue, nextValue)) {
+      patch[key] = nextValue;
+    }
+  }
+
+  return patch;
+}
+
+function isDeepEqual(first: unknown, second: unknown): boolean {
+  if (first === second) {
+    return true;
+  }
+
+  if (Array.isArray(first) && Array.isArray(second)) {
+    return first.length === second.length && first.every((item, index) => isDeepEqual(item, second[index]));
+  }
+
+  if (isRecord(first) && isRecord(second)) {
+    const firstKeys = Object.keys(first);
+    const secondKeys = Object.keys(second);
+
+    return firstKeys.length === secondKeys.length && firstKeys.every((key) => isDeepEqual(first[key], second[key]));
+  }
+
+  return false;
 }
 
 export function normalizeAppPreferences(value: unknown): AppPreferences {
@@ -87,6 +151,7 @@ export function normalizeAppPreferences(value: unknown): AppPreferences {
     overviewSectionsByServer: normalizeOverviewSectionsByServer(source.overviewSectionsByServer),
     defaultTemperatureReadingByServer: normalizeStringRecord(source.defaultTemperatureReadingByServer),
     containers: {
+      externalApps: normalizeExternalApps(containers.externalApps),
       urlOverrides: normalizeStringRecord(containers.urlOverrides),
       iconOverrides: normalizeStringRecord(containers.iconOverrides),
       viewMode: containers.viewMode === 'apps' ? 'apps' : 'table',

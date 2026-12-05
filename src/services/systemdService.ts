@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import type { ConnectConfig } from 'ssh2';
 import type { KeyStore } from '../storage/key-store.js';
+import { BATOCERA_VNC_LIST, BATOCERA_VNC_STATUS, isBatoceraVncName } from './batoceraVnc.js';
 import type { ServerProfileStore } from './sshConnection.js';
 import { execSshCommand, normalizeSshError, resolveSshTarget, shellQuote, SSH_READY_TIMEOUT_MS, withSshClient } from './sshConnection.js';
 
@@ -83,6 +84,7 @@ if [ -n "$systemctl_bin" ]; then
     printf "%s\\t%s\\n", $1, $2
   }'
 else
+  batocera_vnc_rows="$(${BATOCERA_VNC_STATUS})"
   init_script_state() {
     script="$1"
     name="$2"
@@ -163,6 +165,7 @@ else
       fi
     done
   done | sort -u
+  printf '%s\\n' "$batocera_vnc_rows" | awk -F'\\t' '$1 == "SERVICE" { print $3 "\\t" $4 "\\t" $5 "\\t" $6 "\\t" $8 }'
   printf '%s\\n' '${UNIT_FILES_MARKER}'
   for dir in /etc/init.d /userdata/system/services; do
     [ -d "$dir" ] || continue
@@ -175,6 +178,7 @@ else
       printf '%s\\t%s\\n' "$name" "$(init_script_startup_state "$script" "$name")"
     done
   done | sort -u
+  printf '%s\\n' "$batocera_vnc_rows" | awk -F'\\t' '$1 == "SERVICE" { print $3 "\\t" $7 }'
 fi
 `.trim();
 
@@ -453,6 +457,9 @@ export function buildSystemdActionCommand(serviceName: string, action: SystemdSe
   }
 
   return [
+    ...(isBatoceraVncName(serviceName) ? [
+      `if command -v batocera-services >/dev/null 2>&1 && ${BATOCERA_VNC_LIST} | cut -d';' -f1 | grep -Fxq ${quotedServiceName}; then exec batocera-services ${quotedAction} ${quotedServiceName}; fi`,
+    ] : []),
     `case ${quotedAction} in start|stop|restart) ;; *) printf '%s\\n' 'Only start, stop, and restart are supported for init scripts.' >&2; exit 2 ;; esac`,
     `for dir in /etc/init.d /userdata/system/services; do script="$dir"/${quotedServiceName}; if [ -x "$script" ]; then exec "$script" ${quotedAction}; fi; done`,
     `printf '%s\\n' 'Init script not found.' >&2; exit 127`,
@@ -538,7 +545,7 @@ function listLocalSystemdServices(command: string): Promise<string> {
 async function controlRemoteSystemdService(connectConfig: ConnectConfig, serviceName: string, action: SystemdServiceAction, scope: SystemdServiceScope): Promise<void> {
   await withSshClient(connectConfig, async (client) => {
     await execSshCommand(client, buildSystemdActionCommand(serviceName, action, scope), {
-      timeoutMs: SYSTEMD_ACTION_TIMEOUT_MS,
+      timeoutMs: serviceActionTimeout(serviceName, action),
       label: `Systemd ${action}`,
     });
   });
@@ -546,7 +553,7 @@ async function controlRemoteSystemdService(connectConfig: ConnectConfig, service
 
 function controlLocalSystemdService(serviceName: string, action: SystemdServiceAction, scope: SystemdServiceScope): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile('/bin/sh', ['-lc', buildSystemdActionCommand(serviceName, action, scope)], { timeout: SYSTEMD_ACTION_TIMEOUT_MS }, (error, _stdout, stderr) => {
+    execFile('/bin/sh', ['-lc', buildSystemdActionCommand(serviceName, action, scope)], { timeout: serviceActionTimeout(serviceName, action) }, (error, _stdout, stderr) => {
       if (error) {
         reject(new Error(stderr || error.message));
         return;
@@ -555,6 +562,11 @@ function controlLocalSystemdService(serviceName: string, action: SystemdServiceA
       resolve();
     });
   });
+}
+
+function serviceActionTimeout(serviceName: string, action: SystemdServiceAction): number {
+  // A VNC server can wait for the previous viewer's socket to expire before binding.
+  return isBatoceraVncName(serviceName) && (action === 'start' || action === 'restart') ? 90_000 : SYSTEMD_ACTION_TIMEOUT_MS;
 }
 
 function normalizeSystemdControlError(message: string): string {

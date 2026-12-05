@@ -94,7 +94,7 @@ export class FixedWindowRateLimiter {
   }
 
   private prune(now: number): void {
-    if (this.buckets.size < 10_000) {
+    if (this.buckets.size < 1_000) {
       return;
     }
 
@@ -403,6 +403,7 @@ export function resetRateLimitStateForTests(): void {
   expensiveHttpLimiter?.reset();
   websocketConnectionLimiter?.reset();
   websocketConnectionsByIp.clear();
+  websocketConnectionsByScope.clear();
 }
 
 function getAuthFailureLimiter(): FixedWindowRateLimiter {
@@ -436,6 +437,10 @@ function isExpensiveHttpRoute(request: FastifyRequest): boolean {
 
   const method = request.method.toUpperCase();
   const pathname = request.url.split('?')[0];
+
+  if (method === 'GET' && pathname === '/api/app/version' && request.url.includes('refresh=true')) {
+    return true;
+  }
 
   if (!pathname.startsWith('/api/servers/')) {
     return false;

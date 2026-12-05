@@ -17,7 +17,7 @@ export function ServerForm({ form, setForm, busy, editing, onSubmit }: {
       <label>Alias<input value={form.alias} onChange={(event) => patch({ alias: event.target.value })} required /></label>
       <label>Host<input value={form.host} onChange={(event) => patch({ host: event.target.value })} placeholder="192.168.1.50 or localhost" required /></label>
       <div className="split">
-        <label>Port<input value={form.port} onChange={(event) => patch({ port: event.target.value })} inputMode="numeric" required /></label>
+        <label>Port<input value={form.port} onChange={(event) => patch({ port: event.target.value })} inputMode="numeric" pattern="[0-9]{1,5}" title="Port must be a number between 1 and 65535." required /></label>
         <label>User<input value={form.username} onChange={(event) => patch({ username: event.target.value })} required /></label>
       </div>
       <div className="segmented" role="group" aria-label="Authentication method">

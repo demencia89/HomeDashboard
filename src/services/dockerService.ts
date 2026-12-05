@@ -41,6 +41,7 @@ export interface DockerComposeMetadata {
   service?: string;
   workingDir?: string;
   configFiles: string[];
+  envFiles?: string[];
 }
 
 interface ShellCommandResult {
@@ -210,7 +211,7 @@ export async function updateDockerComposeFile(
     const applyOutput = await runDockerShellCommand(
       target.connectConfig,
       target.isLocal,
-      buildDockerComposeApplyCommand(composePaths.composeFile, composePaths.workingDir, content),
+      buildDockerComposeApplyCommand(composePaths.composeFile, composePaths.workingDir, content, metadata),
       DOCKER_COMPOSE_TIMEOUT_MS,
     );
 
@@ -230,6 +231,99 @@ export async function updateDockerComposeFile(
       containerId,
       error: error instanceof Error ? normalizeSshError(error.message) : 'Unable to update Docker Compose file.',
     };
+  }
+}
+
+export type ImageUpdateStatus = 'current' | 'available' | 'updated';
+
+export interface ImageUpdateResult {
+  status: ImageUpdateStatus;
+  image: string;
+  imageId: string;
+}
+
+const imageUpdatesInProgress = new Set<string>();
+const imageIdPattern = /^sha256:[a-f0-9]{64}$/;
+
+export async function updateDockerServiceImage(
+  store: ServerProfileStore, keyStore: KeyStore, serverId: string, containerId: string, expectedImage?: string,
+): Promise<ImageUpdateResult> {
+  assertValidContainerId(containerId);
+  if (expectedImage !== undefined && !imageIdPattern.test(expectedImage)) throw new Error('Invalid image confirmation.');
+
+  const target = await resolveSshTarget(store, keyStore, serverId);
+  const run = (command: string) => runDockerShellCommand(target.connectConfig, target.isLocal, command, 5 * 60_000);
+  const labels = (await run(buildDockerComposeMetadataCommand(containerId))).stdout;
+  const metadata = parseDockerComposeLabels(labels);
+  const paths = resolveComposePaths(metadata);
+  const { project, service } = metadata;
+  if (!paths || !project || !service || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(service)) {
+    throw new Error('This container was not created from a discoverable Docker Compose file.');
+  }
+
+  const lock = JSON.stringify([serverId, project, service]);
+  if (imageUpdatesInProgress.has(lock)) throw new Error('An image update is already in progress for this service.');
+  imageUpdatesInProgress.add(lock);
+  try {
+    const projectArgs = composeProjectArguments(metadata);
+    const prelude = `
+set -eu
+cd ${shellQuote(paths.workingDir)}
+if docker info >/dev/null 2>&1; then
+  engine() { docker "$@"; }
+else
+  engine() { sudo -n docker "$@"; }
+fi
+compose() { engine compose ${projectArgs} "$@"; }
+service=${shellQuote(service)}
+container=${shellQuote(containerId)}
+`;
+    // Read the effective service from the full project, including override files.
+    const model = (await run(buildPosixShellCommand(prelude + 'compose config --format json "$service"'))).stdout;
+    const definition = JSON.parse(model).services?.[service];
+    const image = definition?.image;
+    if (definition?.build || typeof image !== 'string' || !image || image.startsWith('-')) {
+      throw new Error('Image updates require a Compose service with a registry image and no local build.');
+    }
+    const check = `
+image=${shellQuote(image)}
+selected=$(engine inspect --format '{{.Id}}' "$container")
+members=$(compose ps --all --quiet "$service")
+if [ "$members" != "$selected" ] || [ "$(engine inspect --format '{{.State.Status}}' "$selected")" != running ]; then
+  echo inactive; exit 0
+fi
+# Recreating from a modified Compose file would also apply unrelated changes.
+deployed=$(engine inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$selected")
+hash=$(compose config --hash "$service")
+if ! printf '%s\\n' "$hash" | grep -Fxq "$service $deployed"; then echo drift; exit 0; fi
+running=$(engine inspect --format '{{.Image}}' "$selected")
+`;
+    const operation = expectedImage === undefined
+      ? 'compose pull --policy always --quiet "$service" >&2'
+      : '';
+    const apply = expectedImage === undefined ? 'echo "available $candidate"' : `
+if [ "$candidate" != ${shellQuote(expectedImage)} ]; then echo changed; exit 0; fi
+compose up -d --no-deps --no-build --pull never --force-recreate "$service" >&2
+replacement=$(compose ps --quiet "$service")
+if [ -z "$replacement" ] || [ "$(engine inspect --format '{{.Image}}' "$replacement")" != "$candidate" ]; then
+  echo unverified; exit 0
+fi
+echo "updated $candidate"`;
+    const output = (await run(buildPosixShellCommand(prelude + check + '\n' + operation + `
+candidate=$(engine image inspect --format '{{.Id}}' "$image")
+if [ "$running" = "$candidate" ]; then echo "current $candidate"; exit 0; fi
+` + apply))).stdout.trim();
+    const [status, imageId] = output.split(/\s+/);
+    if (status === 'inactive') throw new Error('Select a running, single-container Compose service and try again.');
+    if (status === 'drift') throw new Error('The Compose configuration has changed since deployment. Review it in Settings first.');
+    if (status === 'changed') throw new Error('The image changed after the update check. Check again to review it.');
+    if (status === 'unverified') throw new Error('Compose finished, but the replacement could not be verified. Check the service logs.');
+    if (!imageIdPattern.test(imageId) || (status !== 'current' && status !== 'available' && status !== 'updated')) {
+      throw new Error('Unexpected image update response.');
+    }
+    return { status, image, imageId };
+  } finally {
+    imageUpdatesInProgress.delete(lock);
   }
 }
 
@@ -342,19 +436,58 @@ function runLocalShellCommand(command: string, timeoutMs: number): Promise<Shell
   });
 }
 
+const REMOTE_PATH_PREFIX = 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"; export PATH;';
+
+const DOCKER_UNAVAILABLE_MESSAGE = 'Docker is not accessible on this server.';
+
+/**
+ * Wrap a script so it runs under a POSIX shell regardless of the remote user's
+ * login shell. SSH exec runs the command through `$SHELL -c`, which breaks on
+ * fish (and bash-isms fail under dash), so the payload must never depend on it.
+ */
+function buildPosixShellCommand(script: string): string {
+  return `/bin/sh -c ${shellQuote(`${REMOTE_PATH_PREFIX}\n${script}`)}`;
+}
+
+/** Run a docker command directly, falling back to passwordless sudo. */
+function buildDockerInvocation(args: string): string {
+  return `if docker ${args} 2>/dev/null; then
+  exit 0
+fi
+if command -v sudo >/dev/null 2>&1; then
+  exec sudo -n docker ${args}
+fi
+printf '%s\\n' '${DOCKER_UNAVAILABLE_MESSAGE}' >&2
+exit 1`;
+}
+
 export function buildDockerActionCommand(containerId: string, action: DockerContainerAction): string {
   const quotedContainerId = shellQuote(containerId);
-  return `docker ${action} ${quotedContainerId} 2>/dev/null || sudo -n docker ${action} ${quotedContainerId}`;
+  return buildPosixShellCommand(buildDockerInvocation(`${action} ${quotedContainerId}`));
 }
 
 export function buildDockerLogsCommand(containerId: string, tail: number): string {
   const quotedContainerId = shellQuote(containerId);
-  return `if docker ps -a >/dev/null 2>&1; then docker logs --tail ${tail} --timestamps ${quotedContainerId}; else sudo -n docker logs --tail ${tail} --timestamps ${quotedContainerId}; fi`;
+  return buildPosixShellCommand(`if ! docker ps -a >/dev/null 2>&1; then
+  if command -v sudo >/dev/null 2>&1; then
+    exec sudo -n docker logs --tail ${tail} --timestamps ${quotedContainerId}
+  fi
+  printf '%s\\n' '${DOCKER_UNAVAILABLE_MESSAGE}' >&2
+  exit 1
+fi
+exec docker logs --tail ${tail} --timestamps ${quotedContainerId}`);
 }
 
 export function buildDockerComposeMetadataCommand(containerId: string): string {
   const quotedContainerId = shellQuote(containerId);
-  return `if docker inspect ${quotedContainerId} >/dev/null 2>&1; then docker inspect --format '{{json .Config.Labels}}' ${quotedContainerId}; else sudo -n docker inspect --format '{{json .Config.Labels}}' ${quotedContainerId}; fi`;
+  return buildPosixShellCommand(`if docker inspect ${quotedContainerId} >/dev/null 2>&1; then
+  exec docker inspect --format '{{json .Config.Labels}}' ${quotedContainerId}
+fi
+if command -v sudo >/dev/null 2>&1; then
+  exec sudo -n docker inspect --format '{{json .Config.Labels}}' ${quotedContainerId}
+fi
+printf '%s\\n' '${DOCKER_UNAVAILABLE_MESSAGE}' >&2
+exit 1`);
 }
 
 export function parseDockerComposeLabels(output: string): DockerComposeMetadata {
@@ -371,6 +504,7 @@ export function parseDockerComposeLabels(output: string): DockerComposeMetadata 
     service: normalizeComposeLabel(labels['com.docker.compose.service']),
     workingDir: normalizeComposeLabel(labels['com.docker.compose.project.working_dir']),
     configFiles: parseComposeConfigFiles(labels['com.docker.compose.project.config_files']),
+    envFiles: parseComposeConfigFiles(labels['com.docker.compose.project.environment_file']),
   };
 }
 
@@ -423,25 +557,16 @@ function isForbiddenComposeWorkingDir(workingDir: string): boolean {
   return FORBIDDEN_COMPOSE_WORKING_DIRS.some((forbiddenDir) => isPathWithin(forbiddenDir, workingDir));
 }
 
-export function buildDockerComposeApplyCommand(composeFile: string, workingDir: string, content: string): string {
-  const encodedContent = Buffer.from(content, 'utf8').toString('base64');
-
-  return `/bin/sh -lc ${shellQuote(`
-set -eu
-file=${shellQuote(composeFile)}
-workdir=${shellQuote(workingDir)}
-encoded=${shellQuote(encodedContent)}
-stamp="$(date +%Y%m%d%H%M%S)"
-
-run_compose() {
-  docker compose "$@" || docker-compose "$@" || sudo -n docker compose "$@" || sudo -n docker-compose "$@"
-}
-
-decode_content() {
-  printf '%s' "$encoded" | base64 -d
-}
-
-real_path() {
+/**
+ * Shared prelude for the compose read/write scripts.
+ *
+ * Authorisation is evaluated against the paths Compose itself recorded in the
+ * container labels. The real (symlink-resolved) path is only used for reading
+ * and writing: CasaOS stores app compose files as symlinks into
+ * /var/lib/casaos/apps, so resolving first would reject a legitimate file.
+ */
+function composePathGuardScript(): string {
+  return `real_path() {
   if command -v realpath >/dev/null 2>&1; then
     realpath "$1"
   else
@@ -449,34 +574,108 @@ real_path() {
   fi
 }
 
-workdir_real="$(real_path "$workdir")"
-file_real="$(real_path "$file")"
-if [ "$workdir_real" = "/" ]; then
-  printf '%s\\n' 'Docker Compose working directory is not allowed.' >&2
+run_privileged() {
+  if command -v sudo >/dev/null 2>&1; then
+    sudo -n "$@"
+  else
+    "$@"
+  fi
+}
+
+fail_compose_path() {
+  printf '%s\\n' "$1" >&2
   exit 2
+}
+
+workdir_real="$(real_path "$workdir" 2>/dev/null || printf '%s' "$workdir")"
+file_real="$(real_path "$file" 2>/dev/null || printf '%s' "$file")"
+
+if [ "$workdir" = "/" ] || [ "$workdir_real" = "/" ]; then
+  fail_compose_path 'Docker Compose working directory is not allowed.'
 fi
+
+path_allowed=no
+case "$file" in
+  "$workdir"/*) path_allowed=yes ;;
+esac
 case "$file_real" in
-  "$workdir_real"/*) ;;
-  *) printf '%s\\n' 'Docker Compose file is outside the allowed project directory.' >&2; exit 2 ;;
+  "$workdir_real"/*) path_allowed=yes ;;
+esac
+if [ "$path_allowed" != "yes" ]; then
+  fail_compose_path 'Docker Compose file is outside the allowed project directory.'
+fi
+
+case "$file" in
+  *.yml|*.yaml) ;;
+  *) fail_compose_path 'Docker Compose file must be .yml or .yaml.' ;;
 esac
 case "$file_real" in
   *.yml|*.yaml) ;;
-  *) printf '%s\\n' 'Docker Compose file must be .yml or .yaml.' >&2; exit 2 ;;
+  *) fail_compose_path 'Docker Compose file must be .yml or .yaml.' ;;
 esac
+`;
+}
 
+function composeProjectArguments(metadata: DockerComposeMetadata): string {
+  const args: string[] = [];
+  if (metadata.project) args.push('-p', metadata.project);
+  if (metadata.workingDir) args.push('--project-directory', metadata.workingDir);
+  for (const envFile of metadata.envFiles ?? []) args.push('--env-file', envFile);
+  for (const file of metadata.configFiles) {
+    const resolved = resolveComposePaths({ ...metadata, configFiles: [file] });
+    if (!resolved) throw new Error('Docker Compose file is outside the allowed project directory.');
+    args.push('-f', resolved.composeFile);
+  }
+  return args.map(shellQuote).join(' ');
+}
+
+export function buildDockerComposeApplyCommand(composeFile: string, workingDir: string, content: string, metadata?: DockerComposeMetadata): string {
+  const projectArgs = metadata ? composeProjectArguments(metadata) : '-f "$file"';
+  const encodedContent = Buffer.from(content, 'utf8').toString('base64');
+
+  return buildPosixShellCommand(`
+set -eu
+file=${shellQuote(composeFile)}
+workdir=${shellQuote(workingDir)}
+encoded=${shellQuote(encodedContent)}
+stamp="$(date +%Y%m%d%H%M%S)"
+
+${composePathGuardScript()}
 file="$file_real"
 workdir="$workdir_real"
 tmp="$(dirname "$file")/.homedashboard-compose.$stamp.$$"
 backup="$file.homedashboard.bak.$stamp"
+check="$(mktemp /tmp/homedashboard-compose-check.XXXXXX)"
+
+if docker info >/dev/null 2>&1; then
+  as_docker_user() { "$@"; }
+else
+  as_docker_user() { run_privileged "$@"; }
+fi
+if as_docker_user docker compose version >/dev/null 2>&1; then
+  run_compose() { as_docker_user docker compose "$@"; }
+else
+  run_compose() { as_docker_user docker-compose "$@"; }
+fi
+
+decode_content() {
+  printf '%s' "$encoded" | base64 -d
+}
 
 restore_backup() {
   if [ -f "$backup" ]; then
     if [ -w "$file" ] && [ -w "$(dirname "$file")" ]; then
       mv "$backup" "$file"
     else
-      sudo -n mv "$backup" "$file"
+      run_privileged mv "$backup" "$file"
     fi
   fi
+}
+
+prune_backups() {
+  ls -t "$file".homedashboard.bak.* 2>/dev/null | tail -n +6 | while IFS= read -r old; do
+    rm -f "$old" 2>/dev/null || run_privileged rm -f "$old" 2>/dev/null || true
+  done
 }
 
 if [ -w "$file" ] && [ -w "$(dirname "$file")" ]; then
@@ -484,51 +683,39 @@ if [ -w "$file" ] && [ -w "$(dirname "$file")" ]; then
   decode_content > "$tmp"
   mv "$tmp" "$file"
 else
-  sudo -n cp "$file" "$backup"
-  decode_content | sudo -n tee "$tmp" >/dev/null
-  sudo -n mv "$tmp" "$file"
+  run_privileged cp "$file" "$backup"
+  decode_content | run_privileged tee "$tmp" >/dev/null
+  run_privileged mv "$tmp" "$file"
 fi
 
 cd "$workdir"
-if ! run_compose -f "$file" config >/tmp/homedashboard-compose-check.$$ 2>&1; then
-  cat /tmp/homedashboard-compose-check.$$
-  rm -f /tmp/homedashboard-compose-check.$$
+if ! run_compose ${projectArgs} config >"$check" 2>&1; then
+  cat "$check"
+  rm -f "$check"
   restore_backup
   exit 1
 fi
-rm -f /tmp/homedashboard-compose-check.$$
-run_compose -f "$file" up -d
-`)}`;
+rm -f "$check"
+run_compose ${projectArgs} up -d
+prune_backups
+`);
 }
 
-function buildReadComposeFileCommand(composeFile: string, workingDir: string): string {
-  return `/bin/sh -lc ${shellQuote(`
+export function buildReadComposeFileCommand(composeFile: string, workingDir: string): string {
+  return buildPosixShellCommand(`
 set -eu
 file=${shellQuote(composeFile)}
 workdir=${shellQuote(workingDir)}
-real_path() {
-  if command -v realpath >/dev/null 2>&1; then
-    realpath "$1"
-  else
-    readlink -f "$1"
+
+${composePathGuardScript()}
+if ! cat "$file_real" 2>/dev/null; then
+  if command -v sudo >/dev/null 2>&1; then
+    exec sudo -n cat "$file_real"
   fi
-}
-workdir_real="$(real_path "$workdir")"
-file_real="$(real_path "$file")"
-if [ "$workdir_real" = "/" ]; then
-  printf '%s\\n' 'Docker Compose working directory is not allowed.' >&2
-  exit 2
+  printf '%s\\n' 'Unable to read the Docker Compose file.' >&2
+  exit 1
 fi
-case "$file_real" in
-  "$workdir_real"/*) ;;
-  *) printf '%s\\n' 'Docker Compose file is outside the allowed project directory.' >&2; exit 2 ;;
-esac
-case "$file_real" in
-  *.yml|*.yaml) ;;
-  *) printf '%s\\n' 'Docker Compose file must be .yml or .yaml.' >&2; exit 2 ;;
-esac
-cat "$file_real" 2>/dev/null || sudo -n cat "$file_real"
-`)}`;
+`);
 }
 
 function normalizeComposeLabel(value: string | undefined): string | undefined {

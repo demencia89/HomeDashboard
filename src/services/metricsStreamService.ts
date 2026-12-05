@@ -133,6 +133,11 @@ export class MetricsStreamHub {
   }
 
   private updateSubscription(subscription: MetricsClientSubscription, serverIds: string[], intervalMs: MetricsRefreshRate): void {
+    if (subscription.socket.readyState !== 1) {
+      this.removeClient(subscription);
+      return;
+    }
+
     const previousServerIds = [...subscription.serverIds];
     subscription.serverIds = new Set(serverIds);
     subscription.intervalMs = intervalMs;

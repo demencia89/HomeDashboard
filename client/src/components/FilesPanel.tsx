@@ -20,12 +20,15 @@ export function FilesPanel({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const uploadInput = useRef<HTMLInputElement | null>(null);
+  const requestRef = useRef(0);
 
   const loadFiles = useCallback(async (pathValue = currentPath) => {
     if (!server) {
       return;
     }
 
+    requestRef.current += 1;
+    const requestId = requestRef.current;
     setBusy(true);
     setMessage('');
 
@@ -37,19 +40,30 @@ export function FilesPanel({
         throw new Error(body?.message ?? 'Unable to list files.');
       }
 
+      if (requestRef.current !== requestId) {
+        return;
+      }
+
       const data = body as FileListResponse;
       setCurrentPath(data.path);
       setItems(data.items);
       setSelected(undefined);
       setLoadedServerId(server.id);
     } catch (error) {
+      if (requestRef.current !== requestId) {
+        return;
+      }
+
       setMessage(error instanceof Error ? error.message : 'Unable to list files.');
     } finally {
-      setBusy(false);
+      if (requestRef.current === requestId) {
+        setBusy(false);
+      }
     }
   }, [currentPath, server]);
 
   useEffect(() => {
+    requestRef.current += 1;
     setCurrentPath('.');
     setItems([]);
     setSelected(undefined);
@@ -85,6 +99,8 @@ export function FilesPanel({
       return;
     }
 
+    requestRef.current += 1;
+    const requestId = requestRef.current;
     setBusy(true);
     setMessage('');
 
@@ -96,12 +112,22 @@ export function FilesPanel({
         throw new Error(body?.message ?? 'Unable to read file.');
       }
 
+      if (requestRef.current !== requestId) {
+        return;
+      }
+
       setEditorPath(body.path);
       setEditorContent(body.content);
     } catch (error) {
+      if (requestRef.current !== requestId) {
+        return;
+      }
+
       setMessage(error instanceof Error ? error.message : 'Unable to read file.');
     } finally {
-      setBusy(false);
+      if (requestRef.current === requestId) {
+        setBusy(false);
+      }
     }
   };
 
@@ -140,11 +166,17 @@ export function FilesPanel({
     }
 
     const name = window.prompt('Directory name');
-    if (!name) {
+
+    if (name === null) {
       return;
     }
 
-    await runFileAction(server.id, '/mkdir', { path: joinPath(currentPath, name) }, 'Directory created.', setMessage, setBusy);
+    if (!isValidFileName(name)) {
+      setMessage('Directory name is invalid.');
+      return;
+    }
+
+    await runFileAction(server.id, '/mkdir', { path: joinPath(currentPath, name.trim()) }, 'Directory created.', setMessage, setBusy);
     await loadFiles(currentPath);
   };
 
@@ -154,11 +186,17 @@ export function FilesPanel({
     }
 
     const nextName = window.prompt('New name', selected.name);
-    if (!nextName || nextName === selected.name) {
+
+    if (nextName === null || nextName === selected.name) {
       return;
     }
 
-    await runFileAction(server.id, '/rename', { from: joinPath(currentPath, selected.name), to: joinPath(currentPath, nextName) }, 'Item renamed.', setMessage, setBusy);
+    if (!isValidFileName(nextName)) {
+      setMessage('The new name is invalid.');
+      return;
+    }
+
+    await runFileAction(server.id, '/rename', { from: joinPath(currentPath, selected.name), to: joinPath(currentPath, nextName.trim()) }, 'Item renamed.', setMessage, setBusy);
     await loadFiles(currentPath);
   };
 
@@ -295,6 +333,11 @@ export function FilesPanel({
       </div>
     </div>
   );
+}
+
+function isValidFileName(name: string): boolean {
+  const trimmed = name.trim();
+  return Boolean(trimmed) && trimmed !== '.' && trimmed !== '..' && !trimmed.includes('/') && !trimmed.includes('\0');
 }
 
 async function runFileAction(

@@ -134,12 +134,12 @@ export function Overview({
           canMoveUp={canMoveUp}
           canMoveDown={canMoveDown}
         >
-          {visibleDisks.length ? visibleDisks.map((disk) => {
+          {visibleDisks.length ? visibleDisks.map((disk, index) => {
             const diskUsagePercent = clampPercentage(disk.percentage);
             const diskUsageState = getDiskUsageState(diskUsagePercent);
 
             return (
-              <div className={selectedDefaultDiskMount === disk.mount ? 'disk-row selected-default' : 'disk-row'} key={`${disk.mount}-${disk.total}`}>
+              <div className={selectedDefaultDiskMount === disk.mount ? 'disk-row selected-default' : 'disk-row'} key={`${disk.mount}-${index}`}>
                 <span>{disk.mount}</span>
                 <div
                   className={`disk-usage-bar ${diskUsageState}`}
