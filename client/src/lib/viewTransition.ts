@@ -11,7 +11,8 @@ export function runLayoutTransition(update: () => void): void {
     ? document.startViewTransition.bind(document)
     : undefined;
 
-  if (!startViewTransition || prefersReducedMotion) {
+  // Vitreus animates the individual cards during the drag and commits on release.
+  if (!startViewTransition || prefersReducedMotion || document.documentElement.dataset.theme === 'vitreus') {
     update();
     return;
   }

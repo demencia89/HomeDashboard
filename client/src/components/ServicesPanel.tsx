@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, CircleHelp, Play, RefreshCw, Square, XCircle } from 'lucide-react';
 import type { ServerProfile, SystemdServiceAction, SystemdServiceUnit } from '../types';
 import { controlSystemdService, listSystemdServices } from '../lib/api';
+import { ActionMenu, Dialog, useCompactLayout } from './Dialog';
 import { removeRecordKey } from '../lib/records';
 
 type ServiceActionFeedback = {
@@ -13,11 +14,14 @@ export function ServicesPanel({
   server,
   visible,
 }: {
-  server?: ServerProfile;
+  server: ServerProfile;
   visible: boolean;
 }) {
-  const [servicesByServer, setServicesByServer] = useState<Record<string, SystemdServiceUnit[]>>({});
-  const [loadedServerIds, setLoadedServerIds] = useState<Record<string, boolean>>({});
+  // The parent keeps a keyed panel per server, including in-flight actions.
+  const [allServices, setServices] = useState<SystemdServiceUnit[]>([]);
+  const [failedOnly, setFailedOnly] = useState(false);
+  const initialLoad = useRef(false);
+  const latestRequest = useRef(0);
   const [loading, setLoading] = useState(false);
   const [pendingActions, setPendingActions] = useState<Record<string, SystemdServiceAction>>({});
   const [actionFeedbacks, setActionFeedbacks] = useState<Record<string, ServiceActionFeedback>>({});
@@ -25,52 +29,43 @@ export function ServicesPanel({
   const [showSystemServices, setShowSystemServices] = useState(false);
   const [message, setMessage] = useState('');
   const [systemServicesHelpOpen, setSystemServicesHelpOpen] = useState(false);
-  const servicesCacheKey = server ? serviceCacheKey(server.id) : '';
-  const allServices = servicesCacheKey ? servicesByServer[servicesCacheKey] ?? [] : [];
   const visibleServices = useMemo(() => {
     return showSystemServices ? allServices : allServices.filter((service) => service.scope === 'user');
   }, [allServices, showSystemServices]);
 
   const loadServices = useCallback(async (forceRefresh = false) => {
-    if (!server || !servicesCacheKey) {
-      return;
-    }
-
+    const request = ++latestRequest.current;
     setLoading(true);
     setMessage('');
-
     try {
-      const loadedServices = await listSystemdServices(server.id, true, forceRefresh);
-      setServicesByServer((current) => ({ ...current, [servicesCacheKey]: loadedServices }));
-      setLoadedServerIds((current) => ({ ...current, [servicesCacheKey]: true }));
+      const services = await listSystemdServices(server.id, true, forceRefresh);
+      if (request === latestRequest.current) setServices(services);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Unable to list systemd services.');
+      if (request === latestRequest.current) setMessage(error instanceof Error ? error.message : 'Unable to list systemd services.');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
-  }, [server, servicesCacheKey]);
+  }, [server.id]);
 
   useEffect(() => {
-    if (visible && servicesCacheKey && !loadedServerIds[servicesCacheKey]) {
+    if (visible && !initialLoad.current) {
+      initialLoad.current = true;
       void loadServices();
     }
-  }, [loadServices, loadedServerIds, servicesCacheKey, visible]);
+  }, [loadServices, visible]);
 
   const filteredServices = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
 
-    if (!normalizedQuery) {
-      return visibleServices;
-    }
-
     return visibleServices.filter((service) => {
+      if (failedOnly && service.activeState !== 'failed') return false;
       return service.name.toLowerCase().includes(normalizedQuery)
         || service.scope.toLowerCase().includes(normalizedQuery)
         || service.description.toLowerCase().includes(normalizedQuery)
         || service.activeState.toLowerCase().includes(normalizedQuery)
         || service.unitFileState.toLowerCase().includes(normalizedQuery);
     });
-  }, [query, visibleServices]);
+  }, [query, failedOnly, visibleServices]);
 
   const handleServiceAction = useCallback(async (service: SystemdServiceUnit, action: SystemdServiceAction) => {
     if (!confirmServiceAction(service, action)) {
@@ -83,10 +78,6 @@ export function ServicesPanel({
     setMessage('');
 
     try {
-      if (!server) {
-        return;
-      }
-
       await controlSystemdService(server.id, service.name, action, service.scope);
       setActionFeedbacks((current) => ({
         ...current,
@@ -110,9 +101,7 @@ export function ServicesPanel({
     }
   }, [loadServices, server]);
 
-  if (!server) {
-    return <div className="empty-state">No server selected.</div>;
-  }
+  if (!visible) return null;
 
   return (
     <div className="services-panel">
@@ -129,7 +118,8 @@ export function ServicesPanel({
           <button type="button" className="icon-command" title="System services setup" aria-label="System services setup" onClick={() => setSystemServicesHelpOpen(true)}>
             <CircleHelp size={16} />
           </button>
-          <input className="search-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter services" />
+          <label className="check-control"><input type="checkbox" checked={failedOnly} onChange={event => setFailedOnly(event.target.checked)} /> Failed only</label>
+          <input aria-label="Filter services" className="search-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter services" />
           <button className="command" onClick={() => void loadServices(true)} disabled={loading}>
             <RefreshCw size={16} className={loading ? 'spin-icon' : undefined} /> Refresh
           </button>
@@ -140,7 +130,7 @@ export function ServicesPanel({
         services={filteredServices}
         pendingActions={pendingActions}
         actionFeedbacks={actionFeedbacks}
-        emptyMessage={loading ? 'Loading services...' : query.trim() ? 'No services match this filter.' : showSystemServices ? 'No systemd services found.' : 'No user services found.'}
+        emptyMessage={loading ? 'Loading services...' : failedOnly || query.trim() ? 'No services match this filter.' : showSystemServices ? 'No systemd services found.' : 'No user services found.'}
         onServiceAction={handleServiceAction}
       />
       {systemServicesHelpOpen && (
@@ -163,6 +153,7 @@ function ServiceTable({
   emptyMessage: string;
   onServiceAction: (service: SystemdServiceUnit, action: SystemdServiceAction) => Promise<void>;
 }) {
+  const compact = useCompactLayout();
   if (!services.length) {
     return <div className="empty-state panel-empty">{emptyMessage}</div>;
   }
@@ -183,53 +174,58 @@ function ServiceTable({
               <strong className={`service-status ${statusClassName(service.activeState)}`}>{service.activeState} / {service.subState}</strong>
               <span className={`service-enabled ${enabledClassName(service.unitFileState)}`}>{service.unitFileState}</span>
               <small title={service.description}>{service.description}</small>
-              <span className="service-actions">
-                <button
-                  type="button"
-                  className={`container-action start ${pendingAction === 'start' ? 'pending' : ''}`}
-                  title={`Start ${serviceDisplayName(service)}`}
-                  disabled={actionDisabled || service.activeState === 'active'}
-                  onClick={() => void onServiceAction(service, 'start')}
-                >
-                  {pendingAction === 'start' ? <RefreshCw size={14} className="spin-icon" /> : <Play size={14} />}
-                </button>
-                <button
-                  type="button"
-                  className={`container-action stop ${pendingAction === 'stop' ? 'pending' : ''}`}
-                  title={`Stop ${serviceDisplayName(service)}`}
-                  disabled={actionDisabled || (service.unitFileState !== 'init.d' && service.activeState !== 'active')}
-                  onClick={() => void onServiceAction(service, 'stop')}
-                >
-                  {pendingAction === 'stop' ? <RefreshCw size={14} className="spin-icon" /> : <Square size={14} />}
-                </button>
-                <button
-                  type="button"
-                  className={`container-action restart ${pendingAction === 'restart' ? 'pending' : ''}`}
-                  title={`Restart ${serviceDisplayName(service)}`}
-                  disabled={actionDisabled || service.loadState === 'not-loaded'}
-                  onClick={() => void onServiceAction(service, 'restart')}
-                >
-                  <RefreshCw size={14} className={pendingAction === 'restart' ? 'spin-icon' : undefined} />
-                </button>
-                <button
-                  type="button"
-                  className={`container-action enable ${pendingAction === 'enable' ? 'pending' : ''}`}
-                  title={`Enable ${serviceDisplayName(service)}`}
-                  disabled={actionDisabled || !canEnableService(service)}
-                  onClick={() => void onServiceAction(service, 'enable')}
-                >
-                  {pendingAction === 'enable' ? <RefreshCw size={14} className="spin-icon" /> : <CheckCircle2 size={14} />}
-                </button>
-                <button
-                  type="button"
-                  className={`container-action disable ${pendingAction === 'disable' ? 'pending' : ''}`}
-                  title={`Disable ${serviceDisplayName(service)}`}
-                  disabled={actionDisabled || !canDisableService(service)}
-                  onClick={() => void onServiceAction(service, 'disable')}
-                >
-                  {pendingAction === 'disable' ? <RefreshCw size={14} className="spin-icon" /> : <XCircle size={14} />}
-                </button>
-              </span>
+              <div className="service-actions">
+                {compact && service.activeState !== 'active' && (
+                  <button type="button" className="command" disabled={actionDisabled} onClick={() => void onServiceAction(service, 'start')}>Start</button>
+                )}
+                <ServiceActions compact={compact} service={service}>
+                  {!compact && <button
+                    type="button"
+                    className={`container-action start ${pendingAction === 'start' ? 'pending' : ''}`}
+                    title={`Start ${serviceDisplayName(service)}`}
+                    disabled={actionDisabled || service.activeState === 'active'}
+                    onClick={() => void onServiceAction(service, 'start')}
+                  >
+                    {pendingAction === 'start' ? <RefreshCw size={14} className="spin-icon" /> : <Play size={14} />}
+                  </button>}
+                  <button
+                    type="button"
+                    className={`container-action stop ${pendingAction === 'stop' ? 'pending' : ''}`}
+                    title={`Stop ${serviceDisplayName(service)}`}
+                    disabled={actionDisabled || (service.unitFileState !== 'init.d' && service.activeState !== 'active')}
+                    onClick={() => void onServiceAction(service, 'stop')}
+                  >
+                    {pendingAction === 'stop' ? <RefreshCw size={14} className="spin-icon" /> : <Square size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`container-action restart ${pendingAction === 'restart' ? 'pending' : ''}`}
+                    title={`Restart ${serviceDisplayName(service)}`}
+                    disabled={actionDisabled || service.loadState === 'not-loaded'}
+                    onClick={() => void onServiceAction(service, 'restart')}
+                  >
+                    <RefreshCw size={14} className={pendingAction === 'restart' ? 'spin-icon' : undefined} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`container-action enable ${pendingAction === 'enable' ? 'pending' : ''}`}
+                    title={`Enable ${serviceDisplayName(service)}`}
+                    disabled={actionDisabled || !canEnableService(service)}
+                    onClick={() => void onServiceAction(service, 'enable')}
+                  >
+                    {pendingAction === 'enable' ? <RefreshCw size={14} className="spin-icon" /> : <CheckCircle2 size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`container-action disable ${pendingAction === 'disable' ? 'pending' : ''}`}
+                    title={`Disable ${serviceDisplayName(service)}`}
+                    disabled={actionDisabled || !canDisableService(service)}
+                    onClick={() => void onServiceAction(service, 'disable')}
+                  >
+                    {pendingAction === 'disable' ? <RefreshCw size={14} className="spin-icon" /> : <XCircle size={14} />}
+                  </button>
+                </ServiceActions>
+              </div>
             </div>
             {actionFeedback && (
               <div className={`service-action-feedback ${actionFeedback.tone}`} role="status" aria-live="polite">
@@ -243,29 +239,28 @@ function ServiceTable({
   );
 }
 
-export function SystemServicesHelpDialog({
-  onClose,
-}: {
-  onClose: () => void;
+function ServiceActions({ compact, service, children }: {
+  compact: boolean;
+  service: SystemdServiceUnit;
+  children: React.ReactNode;
 }) {
+  if (!compact) return children;
   return (
-    <div className="service-help-modal-backdrop" onClick={onClose}>
-      <section className="service-help-modal" role="dialog" aria-modal="true" aria-label="System services setup" onClick={(event) => event.stopPropagation()}>
-        <div className="service-help-modal-heading">
-          <div>
-            <h3>System services setup</h3>
-            <span>Grant only the exact service actions this dashboard should run.</span>
-          </div>
-          <button className="icon-command" type="button" onClick={onClose} title="Close">
-            <XCircle size={16} />
-          </button>
-        </div>
-        <pre>{SYSTEM_SERVICE_SUDOERS_SNIPPET}</pre>
-        <div className="service-help-modal-actions">
-          <button type="button" className="primary" onClick={onClose}>Done</button>
-        </div>
-      </section>
-    </div>
+    <ActionMenu title={serviceDisplayName(service)}>
+      <p>{service.description}</p>
+      <small>Startup · {service.unitFileState}</small>
+      {children}
+    </ActionMenu>
+  );
+}
+
+export function SystemServicesHelpDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <Dialog title="System services setup" className="service-help-modal" onClose={onClose}>
+      <p>Grant only the exact service actions this dashboard should run.</p>
+      <pre>{SYSTEM_SERVICE_SUDOERS_SNIPPET}</pre>
+      <button type="button" className="primary" onClick={onClose}>Done</button>
+    </Dialog>
   );
 }
 
@@ -275,10 +270,6 @@ function canEnableService(service: SystemdServiceUnit): boolean {
 
 function canDisableService(service: SystemdServiceUnit): boolean {
   return service.name.endsWith('.service') && service.unitFileState === 'enabled';
-}
-
-function serviceCacheKey(serverId: string): string {
-  return `${serverId}:with-user`;
 }
 
 function serviceKey(service: Pick<SystemdServiceUnit, 'name' | 'scope'>): string {

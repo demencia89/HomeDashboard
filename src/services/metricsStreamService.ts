@@ -1,8 +1,10 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { deviceMonitors, parseDeviceSample } from './deviceMonitors.js';
 import type { RawData, WebSocket } from 'ws';
 import type { KeyStore } from '../storage/key-store.js';
 import type { JsonStore } from '../storage/json-store.js';
 import { buildOfflineMetrics, collectTelemetry, type SystemMetrics } from './telemetryService.js';
-import { normalizeSshError, resolveSshTarget, SshConnectionPool } from './sshConnection.js';
+import { execSshText, normalizeSshError, resolveSshTarget, SshConnectionPool } from './sshConnection.js';
 import { WebSocketMessageLimiter } from '../security/rate-limit.js';
 import { hasWakeSwitch, isWakeTargetUnreachable } from './wakeService.js';
 
@@ -16,6 +18,7 @@ interface MetricsClientSubscription {
 
 interface MetricsServerState {
   subscribers: Set<MetricsClientSubscription>;
+  imageUpdates?: ReadonlySet<string>;
   timer?: NodeJS.Timeout;
   inFlight?: Promise<SystemMetrics>;
   lastMetrics?: SystemMetrics;
@@ -47,6 +50,9 @@ export class MetricsStreamHub {
   private readonly clients = new Set<MetricsClientSubscription>();
   private readonly messageLimiter = new WebSocketMessageLimiter();
   private readonly sshPool = new SshConnectionPool();
+  // Forced SSH refreshes discard the guest's connection. Keep simultaneous sensor reads independent.
+  private readonly monitorPool = new SshConnectionPool();
+  private readonly uploadedSamples = new Map<string, string>();
 
   constructor(
     private readonly store: JsonStore,
@@ -121,6 +127,30 @@ export class MetricsStreamHub {
     return this.collectServer(serverId, force);
   }
 
+  acceptDeviceSample(serverId: string, sample: string): void {
+    const metrics = parseDeviceSample(sample);
+    const state = this.getServerState(serverId);
+    if (state.lastMetrics?.sampledAt && metrics.sampledAt && metrics.sampledAt < state.lastMetrics.sampledAt) {
+      throw new Error('Out-of-order sample');
+    }
+    this.uploadedSamples.set(serverId, sample);
+    // Keep the stream's own schedule, even when samples arrive just before a tick.
+    const recovering = state.lastMetrics?.online === false;
+    state.lastMetrics = metrics;
+    state.lastCollectedAt = 0;
+    state.failures = 0;
+    state.nextAllowedAt = 0;
+    if (recovering && this.effectiveInterval(state)) void this.collectServer(serverId, true);
+  }
+
+  setImageUpdates(serverId: string, available: ReadonlySet<string>): void {
+    const state = this.getServerState(serverId);
+    state.imageUpdates = available;
+    if (!state.lastMetrics) return;
+    state.lastMetrics = withImageUpdates(state.lastMetrics, available);
+    this.broadcastMetrics(serverId, state.lastMetrics, state.lastCollectedAt);
+  }
+
   close(): void {
     for (const state of this.serverStates.values()) {
       if (state.timer) {
@@ -131,6 +161,8 @@ export class MetricsStreamHub {
     this.serverStates.clear();
     this.clients.clear();
     this.sshPool.closeAll();
+    this.monitorPool.closeAll();
+    this.uploadedSamples.clear();
   }
 
   private updateSubscription(subscription: MetricsClientSubscription, serverIds: string[], intervalMs: MetricsRefreshRate): void {
@@ -195,6 +227,9 @@ export class MetricsStreamHub {
 
     try {
       const configuredServerIds = new Set((await this.store.listServers()).map((server) => server.id));
+      for (const monitor of deviceMonitors.values()) {
+        if (!monitor.sourceId || configuredServerIds.has(monitor.sourceId)) configuredServerIds.add(monitor.id);
+      }
       const unknownServerId = serverIds.find((serverId) => !configuredServerIds.has(serverId));
 
       if (unknownServerId) {
@@ -228,7 +263,8 @@ export class MetricsStreamHub {
     }
 
     state.inFlight = this.collectServerNow(serverId, force)
-      .then((metrics) => {
+      .then((snapshot) => {
+        const metrics = state.imageUpdates ? withImageUpdates(snapshot, state.imageUpdates) : snapshot;
         state.lastMetrics = metrics;
         state.lastCollectedAt = Date.now();
         state.failures = metrics.online ? 0 : Math.min(state.failures + 1, 5);
@@ -246,7 +282,29 @@ export class MetricsStreamHub {
 
   private async collectServerNow(serverId: string, force: boolean): Promise<SystemMetrics> {
     try {
-      const target = await resolveSshTarget(this.store, this.keyStore, serverId);
+      const monitor = deviceMonitors.get(serverId);
+      if (monitor?.uploadTokenHash) {
+        const sample = this.uploadedSamples.get(serverId);
+        return sample ? parseDeviceSample(sample) : buildOfflineMetrics('Waiting for Android metrics.');
+      }
+      const target = await resolveSshTarget(this.store, this.keyStore, monitor?.sourceId ?? serverId);
+      if (monitor) {
+        if (target.isLocal) return buildOfflineMetrics('Device monitoring requires an SSH source.');
+        return await this.monitorPool.withClient(target.connectConfig, async client => {
+          const read = async () => parseDeviceSample(await execSshText(client,
+            'head -c 4097 /etc/home-dashboard/' + monitor.id + '.json', {
+              label: 'Read device metrics', timeoutMs: 5000, maxBufferBytes: 8192,
+            }));
+          try {
+            return await read();
+          } catch (error) {
+            // Android shared storage may serve the previous file size immediately after a rename.
+            if (!(error instanceof Error) || !/Input\/output error|Invalid Android metrics sample/i.test(error.message)) throw error;
+            await delay(1100);
+            return read();
+          }
+        });
+      }
       if (force && !target.isLocal) {
         this.sshPool.drop(target.connectConfig);
       }
@@ -340,6 +398,16 @@ export class MetricsStreamHub {
 
     socket.send(JSON.stringify(payload));
   }
+}
+
+function withImageUpdates(metrics: SystemMetrics, available: ReadonlySet<string>): SystemMetrics {
+  return {
+    ...metrics,
+    containers: metrics.containers.map(container => ({
+      ...container,
+      imageUpdateAvailable: available.has(container.id),
+    })),
+  };
 }
 
 function parseClientMessage(raw: string): MetricsClientMessage | undefined {

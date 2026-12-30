@@ -20,6 +20,7 @@ interface VncRoutesOptions {
 }
 
 interface VncQuery {
+  service?: unknown;
   host?: unknown;
   port?: unknown;
 }
@@ -161,7 +162,7 @@ export const vncRoutes: FastifyPluginAsync<VncRoutesOptions> = async (fastify, {
           return;
         }
 
-        handleVncBridge(socket, () => openVncConnection(request.params.id, store, keyStore, target.host, target.port));
+        handleVncBridge(socket, () => openVncConnection(request.params.id, store, keyStore, target));
       })
       .catch((error) => {
         sendSocketJson(socket, {
@@ -173,10 +174,7 @@ export const vncRoutes: FastifyPluginAsync<VncRoutesOptions> = async (fastify, {
   });
 };
 
-interface VncBridgeTarget {
-  host: string;
-  port: number;
-}
+type VncBridgeTarget = { host: string; port: number } | { path: string };
 
 interface VncBridgeTargetOptions {
   store: JsonStore;
@@ -193,6 +191,15 @@ export async function resolveVncBridgeTarget({
   query,
   getStatus = getVncStatus,
 }: VncBridgeTargetOptions): Promise<VncBridgeTarget> {
+  if (query.service !== undefined) {
+    const service = query.service;
+    if (typeof service === 'string' && /^[A-Za-z0-9_.@:+-]+\.service$/.test(service) && query.host === undefined && query.port === undefined) {
+      const status = await getStatus(store, keyStore, serverId);
+      const unit = status.ok && status.services.find((item) => item.scope === 'user' && item.name === service && item.activeState === 'active');
+      if (unit && unit.browserSocket) return { path: unit.browserSocket };
+    }
+    throw new Error('The selected VNC service has no active private listener.');
+  }
   const host = parseRequestedVncHost(query.host);
   const port = parseRequestedVncPort(query.port);
 
@@ -329,6 +336,7 @@ function publicVncError(error: unknown, fallback: string): string {
       'action must be start, stop, restart, enable, or disable.',
       'VNC bridge host is not allowed.',
       'VNC bridge port is not allowed.',
+      'The selected VNC service has no active private listener.',
     ],
   });
 }
@@ -337,21 +345,20 @@ async function openVncConnection(
   serverId: string,
   store: JsonStore,
   keyStore: KeyStore,
-  host: string,
-  port: number,
+  endpoint: VncBridgeTarget,
 ): Promise<{ client?: Client; stream: ClientChannel | net.Socket }> {
   const target = await resolveSshTarget(store, keyStore, serverId);
 
   if (target.isLocal) {
     return {
-      stream: await openLocalTcpConnection(host, port),
+      stream: await openLocalVncConnection(endpoint),
     };
   }
 
   const client = await connectSsh(target.connectConfig);
 
   return new Promise((resolve, reject) => {
-    client.forwardOut('127.0.0.1', 0, host, port, (error, stream) => {
+    const onConnect = (error: Error | undefined, stream: ClientChannel) => {
       if (error) {
         closeSshClient(client);
         reject(error);
@@ -359,15 +366,20 @@ async function openVncConnection(
       }
 
       resolve({ client, stream });
-    });
+    };
+    if ('path' in endpoint) {
+      client.openssh_forwardOutStreamLocal(endpoint.path, onConnect);
+    } else {
+      client.forwardOut('127.0.0.1', 0, endpoint.host, endpoint.port, onConnect);
+    }
   });
 }
 
 const VNC_BRIDGE_CONNECT_TIMEOUT_MS = 10_000;
 
-function openLocalTcpConnection(host: string, port: number): Promise<net.Socket> {
+function openLocalVncConnection(endpoint: VncBridgeTarget): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
-    const socket = net.connect({ host, port });
+    const socket = net.connect(endpoint);
     let settled = false;
 
     const timer = setTimeout(() => {

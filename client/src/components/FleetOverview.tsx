@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, CheckCircle2, Clock, ExternalLink, HardDrive, Network, Power, RefreshCw, Thermometer, X, XCircle } from 'lucide-react';
+import { ArrowDown, ArrowUp, CheckCircle2, ChevronRight, Clock, ExternalLink, Gauge, HardDrive, List, Network, Power, RefreshCw, Thermometer, X, XCircle } from 'lucide-react';
 import type { FleetMetricMode, RefreshRate, ServerProfile, SystemMetrics, TemperatureReading, TemperatureSnapshot } from '../types';
 import { findDiskByMount } from '../lib/disks';
 import { createDragPreview, type DragPreviewHandle } from '../lib/dragPreview';
-import { formatBytes } from '../lib/format';
+import { startGlassDrag } from '../themes/glassDrag';
+import { serverSubtitle } from '../lib/appState';
+import { formatBytes, formatFilesystemSize, formatProcessMemory } from '../lib/format';
 import { isValidTerminalDimensions } from '../lib/terminal';
 import { buildWebSocketUrl } from '../lib/websocket';
 import { RefreshRateSelect } from './RefreshRateSelect';
@@ -90,7 +92,7 @@ export function FleetOverview({
     await Promise.all(servers.map(async (server) => {
       const selectedTemperatureKey = selections[server.id];
 
-      if (!selectedTemperatureKey) {
+      if (server.monitorOnly || !selectedTemperatureKey) {
         setTemperatureOverride(server.id, undefined);
         return;
       }
@@ -249,39 +251,52 @@ export function FleetOverview({
           </button>
           <RefreshRateSelect value={refreshRate} onChange={onRefreshRateChange} />
           <div className="segmented compact metric-mode-toggle" role="group" aria-label="Fleet metric display">
-            <button type="button" className={metricMode === 'bars' ? 'active' : ''} onClick={() => onMetricModeChange('bars')}>Bars</button>
-            <button type="button" className={metricMode === 'gauges' ? 'active' : ''} onClick={() => onMetricModeChange('gauges')}>Gauges</button>
+            <button type="button" className={metricMode === 'bars' ? 'active' : ''} aria-pressed={metricMode === 'bars'} onClick={() => onMetricModeChange('bars')}><List size={15} aria-hidden /> List</button>
+            <button type="button" className={metricMode === 'gauges' ? 'active' : ''} aria-pressed={metricMode === 'gauges'} onClick={() => onMetricModeChange('gauges')}><Gauge size={15} aria-hidden /> Gauges</button>
           </div>
         </div>
       </div>
-      <div className="fleet-grid">
-        {servers.map((server, index) => (
-          <FleetCard
-            key={server.id}
-            server={server}
-            index={index}
-            metrics={cachedMetrics[server.id]}
-            onRefreshMetrics={onRefreshMetrics}
-            metricMode={metricMode}
-            defaultDiskMount={defaultDiskMountByServer[server.id]}
-            selectedTemperature={temperatureOverrideByServer[server.id]}
-            dragging={draggedServerId === server.id}
-            dragOver={dragOverServerId === server.id}
-            transitionName={viewTransitionName('fleet-server', server.id)}
-            onDragStart={(event) => handleServerDragStart(event, server.id)}
-            onDrag={handleServerDrag}
-            onDragOver={(event) => handleServerDragOver(event, server.id)}
-            onDrop={handleServerDrop}
-            onDragEnd={handleServerDragEnd}
-            onSelect={() => {
-              if (!suppressCardClickRef.current) {
-                onSelect(server);
-              }
-            }}
-            onOpenTemperatureInfo={() => void openTemperatureDialog(server)}
-            onOpenNetworkInfo={() => void openNethogsDialog(server)}
-          />
-        ))}
+      <div className={metricMode === 'bars' ? 'fleet-list' : 'fleet-card-view'}>
+        {metricMode === 'bars' && (
+          <div className="fleet-list-heading" aria-hidden="true">
+            <div className="fleet-list-columns">
+              <span>Server</span><span>Uptime</span>
+              <span>CPU</span><span>Memory</span><span>Disk</span>
+              <span>Temp</span><span>Disk I/O</span><span>Network</span>
+            </div>
+          </div>
+        )}
+        <div className={metricMode === 'bars' ? 'fleet-list-body' : 'fleet-grid'} onPointerDown={(event) => startGlassDrag(event, servers.map(server => server.id), onReorder)}>
+          {servers.map((server, index) => (
+            <FleetCard
+              key={server.id}
+              server={server}
+              index={index}
+              metrics={cachedMetrics[server.id]}
+              onRefreshMetrics={onRefreshMetrics}
+              metricMode={metricMode}
+              defaultDiskMount={defaultDiskMountByServer[server.id]}
+              selectedTemperature={server.monitorOnly
+                ? findTemperatureReading(cachedMetrics[server.id]?.sensorReadings ?? [], preferredTemperatureByServer[server.id])
+                : temperatureOverrideByServer[server.id]}
+              dragging={draggedServerId === server.id}
+              dragOver={dragOverServerId === server.id}
+              transitionName={viewTransitionName('fleet-server', server.id)}
+              onDragStart={(event) => handleServerDragStart(event, server.id)}
+              onDrag={handleServerDrag}
+              onDragOver={(event) => handleServerDragOver(event, server.id)}
+              onDrop={handleServerDrop}
+              onDragEnd={handleServerDragEnd}
+              onSelect={() => {
+                if (!suppressCardClickRef.current) {
+                  onSelect(server);
+                }
+              }}
+              onOpenTemperatureInfo={() => void openTemperatureDialog(server)}
+              onOpenNetworkInfo={() => void openNethogsDialog(server)}
+            />
+          ))}
+        </div>
       </div>
       {nethogsDialog && (
         <NethogsDialog
@@ -354,10 +369,28 @@ function FleetCard({
   const network = onlineMetrics?.network;
   const displayedTemperature = onlineMetrics ? selectedTemperature ?? onlineMetrics.temperature : undefined;
   const battery = onlineMetrics?.battery;
+  const subtitle = serverSubtitle(server);
+  const uptime = showWake ? (
+    <WakeButton server={server} onRefreshMetrics={onRefreshMetrics} onError={setWakeError} />
+  ) : (
+    <span className="fleet-uptime" title="Uptime">
+      <Clock size={13} />
+      <span>{formatUptime(onlineMetrics?.uptimeSeconds)}</span>
+    </span>
+  );
+  const temperatureTitle = displayedTemperature?.label
+    ? 'Show temperature sensors. Current: ' + displayedTemperature.label : 'Show temperature sensors';
+  const networkRates = (
+    <span className="fleet-list-rates">
+      <span><ArrowDown size={13} aria-label="Download" />{formatRate(network?.receiveBytesPerSecond)}</span>
+      <span><ArrowUp size={13} aria-label="Upload" />{formatRate(network?.transmitBytesPerSecond)}</span>
+    </span>
+  );
 
   return (
     <article
-      className={`fleet-card ${dragging ? 'dragging' : ''} ${dragOver ? 'drag-over' : ''}`}
+      data-glass-item={'server/' + server.id}
+      className={`${metricMode === 'bars' ? 'fleet-list-item' : 'fleet-card'} ${dragging ? 'dragging' : ''} ${dragOver ? 'drag-over' : ''}`}
       role="button"
       tabIndex={0}
       draggable
@@ -378,69 +411,93 @@ function FleetCard({
         onSelect();
       }}
     >
-      <div className="fleet-card-top">
-        <span className={`status-orb ${onlineState}`} />
-        <ServerIconBadge server={server} className="fleet-server-icon" />
-        <div>
-          <strong>{server.alias}</strong>
-          <small>{server.username}@{server.host}:{server.port}</small>
-        </div>
-        <span className="fleet-card-meta">
-          {showWake ? (
-            <WakeButton server={server} onRefreshMetrics={onRefreshMetrics} onError={setWakeError} />
-          ) : (
-            <span className="fleet-uptime" title="Uptime">
-              <Clock size={13} />
-              <span>{formatUptime(onlineMetrics?.uptimeSeconds)}</span>
+      {metricMode === 'bars' ? (
+        <div className="fleet-list-columns">
+          <div className="fleet-list-identity">
+            <span className="fleet-list-icon">
+              <ServerIconBadge server={server} className="fleet-server-icon" size={20} />
+              <span className={`status-orb ${onlineState}`} title={onlineState} />
             </span>
+            <div className="fleet-list-label">
+              <strong title={server.alias}>{server.alias}</strong>
+              <small title={subtitle}>{subtitle}</small>
+            </div>
+          </div>
+          <div className="fleet-list-uptime">
+            {!onlineMetrics && !showWake ? (metrics ? 'Offline' : 'Checking…') : uptime}
+            <BatteryPill battery={battery} />
+          </div>
+          <UsageBar label="CPU" value={onlineMetrics?.cpuUsage} accent="teal" />
+          <UsageBar label="Memory" value={onlineMetrics?.memory.total ? memoryPercentage : undefined} accent="blue"
+            title={onlineMetrics && formatProcessMemory(onlineMetrics.memory.used) + ' / ' + formatProcessMemory(onlineMetrics.memory.total)} />
+          <UsageBar label="Disk" value={selectedDisk?.percentage} accent="amber"
+            title={selectedDisk && selectedDisk.mount + ' · ' + formatFilesystemSize(selectedDisk.used) + ' / ' + formatFilesystemSize(selectedDisk.total)} />
+          <button type="button" className="fleet-list-temperature" title={temperatureTitle}
+            onClick={event => { event.stopPropagation(); onOpenTemperatureInfo(); }}>
+            <Thermometer size={16} />{formatTemperature(displayedTemperature?.celsius)}
+          </button>
+          <span className="fleet-list-rates fleet-list-io" title="Disk read and write">
+            <DiskRateLine direction="read" bytesPerSecond={diskIo?.readBytesPerSecond} />
+            <DiskRateLine direction="write" bytesPerSecond={diskIo?.writeBytesPerSecond} />
+          </span>
+          {server.monitorOnly ? networkRates : (
+            <button type="button" className="fleet-list-network" title="Show nethogs network processes"
+              onClick={event => { event.stopPropagation(); onOpenNetworkInfo(); }}>{networkRates}</button>
           )}
-          <BatteryPill battery={battery} className="fleet-battery-pill" />
-          <span className="server-auth">{server.authMethod === 'privateKey' ? 'key' : 'pwd'}</span>
-        </span>
-      </div>
-      {metricMode === 'gauges' ? (
-        <div className="fleet-card-gauges">
-          <MetricTile label="CPU" value={onlineMetrics ? `${Math.round(onlineMetrics.cpuUsage)}%` : '--'} progress={onlineMetrics?.cpuUsage ?? 0} accent="teal" />
-          <MetricTile label="MEM" value={onlineMetrics ? `${memoryPercentage}%` : '--'} progress={memoryPercentage} accent="blue" />
-          <MetricTile label="DSK" value={selectedDisk ? `${diskPercentage}%` : '--'} progress={diskPercentage} accent="amber" />
+          <ChevronRight className="fleet-list-chevron" size={16} aria-hidden />
         </div>
       ) : (
-        <div className="fleet-card-stats">
-          <MiniStat label="CPU" value={onlineMetrics ? `${Math.round(onlineMetrics.cpuUsage)}%` : '--'} progress={onlineMetrics?.cpuUsage ?? 0} accent="cpu" />
-          <MiniStat label="MEM" value={onlineMetrics ? `${memoryPercentage}%` : '--'} progress={memoryPercentage} accent="memory" />
-          <MiniStat label="DSK" value={selectedDisk ? `${diskPercentage}%` : '--'} progress={diskPercentage} accent="disk" />
-        </div>
+        <>
+          <div className="fleet-card-top">
+            <span className={`status-orb ${onlineState}`} />
+            <ServerIconBadge server={server} className="fleet-server-icon" />
+            <div>
+              <strong>{server.alias}</strong>
+              <small>{subtitle}</small>
+            </div>
+            <span className="fleet-card-meta">
+              {uptime}
+              <BatteryPill battery={battery} className="fleet-battery-pill" />
+              {!server.monitorOnly && <span className="server-auth">{server.authMethod === 'privateKey' ? 'key' : 'pwd'}</span>}
+            </span>
+          </div>
+          <div className="fleet-card-gauges">
+            <MetricTile sample={metrics} label="CPU" value={onlineMetrics ? `${Math.round(onlineMetrics.cpuUsage)}%` : '--'} progress={onlineMetrics?.cpuUsage ?? 0} accent="teal" />
+            <MetricTile sample={metrics} label="MEM" value={onlineMetrics ? `${memoryPercentage}%` : '--'} progress={memoryPercentage} accent="blue" />
+            <MetricTile key={selectedDisk?.mount} sample={selectedDisk ? metrics : undefined} label="DSK" value={selectedDisk ? `${diskPercentage}%` : '--'} progress={diskPercentage} accent="amber" />
+          </div>
+          <div className="fleet-card-details compact">
+            <CompactMetric
+              icon={<Thermometer size={15} />}
+              iconClassName="temp"
+              value={formatTemperature(displayedTemperature?.celsius)}
+              actionIcon={<ExternalLink size={11} />}
+              title={temperatureTitle}
+              onClick={onOpenTemperatureInfo}
+            />
+            <CompactMetric
+              icon={<HardDrive size={15} />}
+              iconClassName="disk"
+              value={[
+                <DiskRateLine key="read" direction="read" bytesPerSecond={diskIo?.readBytesPerSecond} />,
+                <DiskRateLine key="write" direction="write" bytesPerSecond={diskIo?.writeBytesPerSecond} />,
+              ]}
+              title="Disk I/O"
+            />
+            <CompactMetric
+              icon={<Network size={15} />}
+              iconClassName="network"
+              value={[
+                <NetworkRateLine key="download" direction="download" bytesPerSecond={network?.receiveBytesPerSecond} />,
+                <NetworkRateLine key="upload" direction="upload" bytesPerSecond={network?.transmitBytesPerSecond} />,
+              ]}
+              actionIcon={server.monitorOnly ? undefined : <ExternalLink size={11} />}
+              title={server.monitorOnly ? 'Network traffic' : 'Show nethogs network processes'}
+              onClick={server.monitorOnly ? undefined : onOpenNetworkInfo}
+            />
+          </div>
+        </>
       )}
-      <div className="fleet-card-details compact">
-        <CompactMetric
-          icon={<Thermometer size={15} />}
-          iconClassName="temp"
-          value={formatTemperature(displayedTemperature?.celsius)}
-          actionIcon={<ExternalLink size={11} />}
-          title={displayedTemperature?.label ? `Show temperature sensors. Current: ${displayedTemperature.label}` : 'Show temperature sensors'}
-          onClick={onOpenTemperatureInfo}
-        />
-        <CompactMetric
-          icon={<HardDrive size={15} />}
-          iconClassName="disk"
-          value={[
-            <DiskRateLine key="read" direction="read" bytesPerSecond={diskIo?.readBytesPerSecond} />,
-            <DiskRateLine key="write" direction="write" bytesPerSecond={diskIo?.writeBytesPerSecond} />,
-          ]}
-          title="Disk I/O"
-        />
-        <CompactMetric
-          icon={<Network size={15} />}
-          iconClassName="network"
-          value={[
-            <NetworkRateLine key="download" direction="download" bytesPerSecond={network?.receiveBytesPerSecond} />,
-            <NetworkRateLine key="upload" direction="upload" bytesPerSecond={network?.transmitBytesPerSecond} />,
-          ]}
-          actionIcon={<ExternalLink size={11} />}
-          title="Show nethogs network processes"
-          onClick={onOpenNetworkInfo}
-        />
-      </div>
       {metrics?.error && <span className="fleet-error">{metrics.error}</span>}
       {showWake && wakeError && <span role="status" className="fleet-error">{wakeError}</span>}
     </article>
@@ -497,17 +554,19 @@ function viewTransitionName(prefix: string, value: string): string {
   return `${prefix}-${value.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
 }
 
-function MiniStat({ label, value, progress, accent }: { label: string; value: string; progress: number; accent: 'cpu' | 'memory' | 'disk' }) {
-  const clampedProgress = Math.max(0, Math.min(100, Math.round(progress)));
-
+function UsageBar({ label, value, accent, title }: {
+  label: string;
+  value?: number;
+  accent: 'teal' | 'blue' | 'amber';
+  title?: string;
+}) {
+  const percent = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : undefined;
   return (
-    <span className={`mini-stat mini-stat-${accent}`} style={{ '--mini-progress': `${clampedProgress}%` } as React.CSSProperties}>
-      <span className="mini-stat-head">
-        <span>{label}</span>
-        <strong>{value}</strong>
-      </span>
-      <span className="mini-stat-track" aria-hidden="true">
-        <span className="mini-stat-fill" />
+    <span className="fleet-list-usage" title={title}>
+      <span className="fleet-list-key">{label}</span>
+      <strong aria-label={label + (percent === undefined ? ' unavailable' : ' ' + percent + '%')}>{percent === undefined ? '—' : percent + '%'}</strong>
+      <span className="fleet-list-track" aria-hidden>
+        <span style={{ width: (percent ?? 0) + '%', background: 'var(--' + accent + ')' }} />
       </span>
     </span>
   );
@@ -877,7 +936,7 @@ export function formatTemperature(celsius: number | undefined): string {
   return `${Math.round(celsius)} °C`;
 }
 
-function formatUptime(seconds: number | undefined): string {
+export function formatUptime(seconds: number | undefined): string {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
     return '--';
   }

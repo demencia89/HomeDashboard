@@ -1,9 +1,11 @@
+import { acceptsUpload, deviceMonitors } from '../../services/deviceMonitors.js';
 import type { FastifyPluginAsync } from 'fastify';
+import { ContainerImageChecks } from '../../services/containerImageChecks.js';
 import { controlDockerContainer, getDockerComposeFile, getDockerContainerLogs, isDockerContainerAction, updateDockerServiceImage, updateDockerComposeFile } from '../../services/dockerService.js';
 import { MetricsStreamHub } from '../../services/metricsStreamService.js';
 import { getNethogsSnapshot } from '../../services/networkService.js';
 import { killProcess } from '../../services/processService.js';
-import { getTemperatureSnapshot } from '../../services/temperatureService.js';
+import { getTemperatureSnapshot, summarizeTemperatures } from '../../services/temperatureService.js';
 import { ServerNotFoundError } from '../../services/sshConnection.js';
 import type { JsonStore } from '../../storage/json-store.js';
 import type { KeyStore } from '../../storage/key-store.js';
@@ -31,11 +33,32 @@ interface MetricsQuery {
 
 export const telemetryRoutes: FastifyPluginAsync<TelemetryRoutesOptions> = async (fastify, { store, keyStore, webSocketToken }) => {
   const metricsHub = new MetricsStreamHub(store, keyStore);
+  const imageChecks = new ContainerImageChecks(store, keyStore,
+    (id, available) => metricsHub.setImageUpdates(id, available),
+    message => fastify.log.warn(message));
 
+  fastify.addHook('onListen', async () => imageChecks.start());
   fastify.addHook('onClose', (_instance, done) => {
+    imageChecks.close();
     metricsHub.close();
     done();
   });
+
+  if ([...deviceMonitors.values()].some(monitor => monitor.uploadTokenHash)) {
+    fastify.post<{ Params: { id: string } }>('/api/device-monitors/:id/sample', { bodyLimit: 4096 }, async (request, reply) => {
+      const { id } = request.params;
+      if (!acceptsUpload(deviceMonitors.get(id), request.headers['x-device-token'])) {
+        return reply.code(403).send({ message: 'Device upload denied.' });
+      }
+      if (typeof request.body !== 'string') return reply.code(400).send({ message: 'Expected a text sample.' });
+      try {
+        metricsHub.acceptDeviceSample(id, request.body);
+        return reply.code(204).send();
+      } catch {
+        return reply.code(400).send({ message: 'Invalid device sample.' });
+      }
+    });
+  }
 
   fastify.get('/api/metrics/stream', { websocket: true }, (socket, request) => {
     if (!acceptWebSocketConnection(request, socket, 'Metrics stream', webSocketToken, 'metrics')) {
@@ -79,6 +102,14 @@ export const telemetryRoutes: FastifyPluginAsync<TelemetryRoutesOptions> = async
 
   fastify.get<{ Params: { id: string } }>('/api/servers/:id/temperature', async (request, reply) => {
     try {
+      if (deviceMonitors.has(request.params.id)) {
+        const metrics = await metricsHub.getSnapshot(request.params.id);
+        const readings = metrics.sensorReadings ?? [];
+        return reply.send({
+          ok: metrics.online, collectedAt: metrics.sampledAt ?? new Date().toISOString(),
+          readings, summary: summarizeTemperatures(readings), error: metrics.error,
+        });
+      }
       const result = await getTemperatureSnapshot(store, keyStore, request.params.id);
       return reply.send(result.error ? { ...result, error: publicTelemetryError(result.error, 'Unable to read temperature sensors.') } : result);
     } catch (error) {
@@ -201,10 +232,13 @@ export const telemetryRoutes: FastifyPluginAsync<TelemetryRoutesOptions> = async
   const receipts = new Map<string, { outcome: Promise<UpdateOutcome>; settled: boolean }>();
   const receiptKey = (server: string, container: string, request: string) => JSON.stringify([server, container, request]);
 
-  fastify.post<{ Params: { id: string; containerId: string }; Body: { expectedImage?: string; requestId?: string } }>(
+  fastify.post<{ Params: { id: string; containerId: string }; Body: { expectedImage?: string; requestId?: string; pin?: { from: string; to: string } } }>(
     '/api/servers/:id/containers/:containerId/image-update',
     { schema: { body: { type: 'object', properties: {
       expectedImage: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' },
+      pin: { type: 'object', required: ['from', 'to'], additionalProperties: false, properties: {
+        from: { type: 'string', maxLength: 512 }, to: { type: 'string', maxLength: 512 },
+      } },
       requestId: { type: 'string', pattern: '^[a-f0-9]{32}-(check|apply)$' },
     }, additionalProperties: false } } },
     async (request, reply) => {
@@ -218,8 +252,11 @@ export const telemetryRoutes: FastifyPluginAsync<TelemetryRoutesOptions> = async
           if (!completed) return reply.code(429).send({ message: 'Too many image updates are running. Try again later.' });
           receipts.delete(completed[0]);
         }
-        const outcome: Promise<UpdateOutcome> = updateDockerServiceImage(store, keyStore, id, containerId, expectedImage)
-          .then((result) => ({ result }))
+        const outcome: Promise<UpdateOutcome> = updateDockerServiceImage(store, keyStore, id, containerId, expectedImage, request.body.pin)
+          .then((result) => {
+            imageChecks.recordManualResult(id, containerId, result.status === 'available');
+            return { result };
+          })
           .catch((error) => {
             logRouteError(request.log, 'Container image update failed', { serverId: id, containerId, error: redactedError(error) });
             return { message: publicDockerError(error, 'Image update failed. Check registry access and Docker Compose on this host.') };
@@ -340,12 +377,17 @@ function publicDockerError(error: unknown, fallback: string): string {
       'Unable to read the Docker Compose file.',
       'Docker Compose command timed out.',
       'The registry did not return a valid image digest.',
+      'Unable to check numbered releases. Try again later.',
+      'This pin is shared or defined indirectly. Edit the image in Compose Settings.',
       'An image update is already in progress for this service.',
       'Image updates require a Compose service with a registry image and no local build.',
       'The Compose configuration has changed since deployment. Review it in Settings first.',
       'The image changed after the update check. Check again to review it.',
       'Select a running, single-container Compose service and try again.',
       'Compose finished, but the replacement could not be verified. Check the service logs.',
+      'The updated container stopped or restarted during startup. Check its logs.',
+      'The updated container failed its Docker health check. Check its logs.',
+      'The updated container is still starting after three minutes. Check its health and logs.',
     ],
   });
 }

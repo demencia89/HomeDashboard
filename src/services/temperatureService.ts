@@ -233,7 +233,7 @@ function getLocalTemperatureOutput(): Promise<string> {
   });
 }
 
-function summarizeTemperatures(readings: TemperatureReading[]): TemperatureSummary {
+export function summarizeTemperatures(readings: TemperatureReading[]): TemperatureSummary {
   if (!readings.length) {
     return { count: 0 };
   }

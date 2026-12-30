@@ -24,6 +24,7 @@ declare module '@novnc/novnc' {
     focus(options?: FocusOptions): void;
     sendCtrlAltDel(): void;
     sendCredentials(credentials: RfbCredentials): void;
+    _isSupportedSecurityType(type: number): boolean;
     addEventListener(type: 'connect', listener: (event: CustomEvent<Record<string, never>>) => void, options?: boolean | AddEventListenerOptions): void;
     addEventListener(type: 'disconnect', listener: (event: RfbDisconnectEvent) => void, options?: boolean | AddEventListenerOptions): void;
     addEventListener(type: 'credentialsrequired', listener: (event: RfbCredentialsRequiredEvent) => void, options?: boolean | AddEventListenerOptions): void;

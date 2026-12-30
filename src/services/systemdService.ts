@@ -544,7 +544,8 @@ function listLocalSystemdServices(command: string): Promise<string> {
 
 async function controlRemoteSystemdService(connectConfig: ConnectConfig, serviceName: string, action: SystemdServiceAction, scope: SystemdServiceScope): Promise<void> {
   await withSshClient(connectConfig, async (client) => {
-    await execSshCommand(client, buildSystemdActionCommand(serviceName, action, scope), {
+    const command = buildSystemdActionCommand(serviceName, action, scope);
+    await execSshCommand(client, `/bin/sh -c ${shellQuote(command)}`, {
       timeoutMs: serviceActionTimeout(serviceName, action),
       label: `Systemd ${action}`,
     });

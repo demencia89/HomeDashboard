@@ -16,6 +16,7 @@ interface StoredWallpaper {
 
 export interface WallpaperInfo {
   exists: boolean;
+  animated?: boolean;
   url?: string;
   updatedAt?: string;
 }
@@ -128,9 +129,30 @@ function parseWallpaperUpload(body: unknown): { mimeType: SupportedWallpaperMime
   return { mimeType, buffer };
 }
 
+// Static glass textures would freeze animated wallpapers. Treat GIFs as
+// animated and check the animation flag or chunk in the other formats.
+function mayAnimate({ mimeType, data }: StoredWallpaper): boolean {
+  if (mimeType === 'image/gif') return true;
+  if (mimeType === 'image/webp') {
+    const header = Buffer.from(data.slice(0, 28), 'base64');
+    return header.toString('ascii', 12, 16) === 'VP8X' && Boolean(header[20] & 2);
+  }
+  if (mimeType === 'image/png') {
+    const png = Buffer.from(data, 'base64');
+    // APNG's animation control chunk must precede the first image data.
+    for (let offset = 8; offset + 12 <= png.length; offset += png.readUInt32BE(offset) + 12) {
+      const chunk = png.toString('ascii', offset + 4, offset + 8);
+      if (chunk === 'acTL') return true;
+      if (chunk === 'IDAT') break;
+    }
+  }
+  return false;
+}
+
 function wallpaperInfo(wallpaper: StoredWallpaper): WallpaperInfo {
   return {
     exists: true,
+    animated: mayAnimate(wallpaper),
     url: `/api/app/wallpaper/image?v=${encodeURIComponent(wallpaper.updatedAt)}`,
     updatedAt: wallpaper.updatedAt,
   };

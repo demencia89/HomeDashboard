@@ -1,3 +1,4 @@
+import { deviceMonitors, monitorProfile } from '../services/deviceMonitors.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { testConnection } from '../services/connectionTestService.js';
 import { hasWakeSwitch, isWakeTargetUnreachable, sendWakeRequest } from '../services/wakeService.js';
@@ -16,7 +17,8 @@ export const serverRoutes: FastifyPluginAsync<ServerRoutesOptions> = async (fast
   fastify.get('/api/servers', async (request, reply) => {
     try {
       const servers = await store.listServers();
-      return servers.map(sanitizeServerProfile);
+      const monitors = [...deviceMonitors.values()].filter(monitor => !monitor.sourceId || servers.some(server => server.id === monitor.sourceId));
+      return [...servers.map(sanitizeServerProfile), ...monitors.map(monitorProfile)];
     } catch (error) {
       logRouteError(request.log, 'Unable to list server profiles', { error: redactedError(error) });
       return reply.code(500).send({

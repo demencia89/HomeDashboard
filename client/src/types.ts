@@ -1,10 +1,12 @@
 import type { ReleaseImage } from '../../src/types/release-install';
 import type { ExternalApp } from '../../src/types/external-apps';
+import type { AppTheme } from '../../src/types/preferences';
+
+export type { AppTheme };
 
 export type AuthMethod = 'password' | 'privateKey';
 export type ServerIconId = 'server' | 'circuit-board' | 'smartphone' | 'monitor' | 'laptop' | 'cpu' | 'memory' | 'hard-drive' | 'database' | 'container' | 'box' | 'router' | 'wifi' | 'radio-tower' | 'network' | 'shield' | 'gauge' | 'home' | 'cloud' | 'globe' | 'microchip' | 'server-cog' | 'terminal' | 'package';
 export type ServerIconColorId = 'slate' | 'sky' | 'teal' | 'green' | 'amber' | 'rose' | 'violet' | 'cyan';
-export type AppTheme = 'neo' | 'minimal' | 'dracula' | 'catppuccin' | 'solarized' | 'nord' | 'gruvbox' | 'tokyo-night' | 'one-dark';
 export type RefreshRate = 0 | 5000 | 10000 | 30000 | 60000;
 export type FleetMetricMode = 'bars' | 'gauges';
 export type ActiveView = 'overview' | 'containers' | 'files' | 'terminal' | 'services' | 'vnc';
@@ -20,6 +22,7 @@ export interface OverviewSectionPreferences {
 
 export interface ContainerPreferences {
   externalApps: Record<string, ExternalApp>;
+  nameOverrides: Record<string, string>;
   urlOverrides: Record<string, string>;
   iconOverrides: Record<string, string>;
   viewMode: ContainerViewMode;
@@ -62,24 +65,33 @@ export interface AppUpdateInfo {
 
 export interface AppWallpaperInfo {
   exists: boolean;
+  animated?: boolean;
   url?: string;
   updatedAt?: string;
 }
 
-export interface ServerProfile {
+interface ServerIdentity {
   id: string;
   alias: string;
   host: string;
+  serverIcon?: ServerIconId;
+  serverIconColor?: ServerIconColorId;
+}
+
+export interface ManagedServer extends ServerIdentity {
+  monitorOnly?: false;
   port: number;
   username: string;
   authMethod: AuthMethod;
   privateKeyName?: string;
-  serverIcon?: ServerIconId;
-  serverIconColor?: ServerIconColorId;
   hasPassword: boolean;
 }
 
+export type ServerProfile = ManagedServer | (ServerIdentity & { monitorOnly: true });
+
 export interface SystemMetrics {
+  sampledAt?: string;
+  sensorReadings?: TemperatureReading[];
   online: boolean;
   canWake?: boolean;
   cpuUsage: number;
@@ -185,11 +197,14 @@ export interface ContainerMetric {
   id: string;
   name: string;
   image: string;
+  imageUpdateAvailable?: boolean;
   status: string;
   state: 'running' | 'exited' | 'paused' | 'restarting' | 'created' | 'unknown';
   ports: string;
   composeProject?: string;
   composeService?: string;
+  composeReplica?: number;
+  composeOneOff?: boolean;
   composeWorkingDir?: string;
   composeConfigFiles?: string[];
 }
@@ -209,6 +224,7 @@ export interface SystemdServicesResponse {
 }
 
 export interface VncServiceCandidate {
+  browserSocket?: string;
   name: string;
   scope: 'system' | 'user';
   loadState: string;

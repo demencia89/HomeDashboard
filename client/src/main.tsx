@@ -26,10 +26,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import './styles.css';
+import './themes/vitreus.css';
+import './dashboard.css';
+import './components/FleetList.css';
+import { ShowMetricTrends } from './components/MetricTile';
+import { navigateGlass } from './themes/glassNavigation';
+import { VitreusBar } from './themes/VitreusBar';
 import { emptyForm, METRICS_SESSION_KEY, SERVER_VIEW_SESSION_KEY } from './constants';
-import type { ActiveView, AppPreferences, AppTheme, AppVersionInfo, AppWallpaperInfo, ContainerPreferences, RefreshRate, ServerFormState, ServerProfile, SystemMetrics, TemperatureReading } from './types';
+import type { ActiveView, AppPreferences, AppTheme, AppVersionInfo, AppWallpaperInfo, ContainerPreferences, ManagedServer, RefreshRate, ServerFormState, ServerProfile, SystemMetrics, TemperatureReading } from './types';
 import { buildPayload, controlContainer, fetchAppVersion, fetchAppWallpaper, killProcess, saveAppWallpaper } from './lib/api';
-import { isActiveView, mergeMetricsSnapshot, normalizeServerOrder, orderServers, parseMetricsStreamMessage, viewTransitionName, viewUsesMetrics } from './lib/appState';
+import { serverSubtitle, isActiveView, mergeMetricsSnapshot, normalizeServerOrder, orderServers, parseMetricsStreamMessage, viewTransitionName, viewUsesMetrics } from './lib/appState';
 import { removeRecordKey } from './lib/records';
 import { reconcileWarnings, resumeContainerUpdates } from './lib/containerSession';
 import { readSessionRecord, writeSessionRecord } from './lib/storage';
@@ -49,6 +55,7 @@ import { ReleaseInstaller } from './components/ReleaseInstaller';
 import { loadedDashboard, useDashboardBuild } from './lib/dashboardBuild';
 import { registerServiceWorker } from './lib/pwa';
 import { AllContainersPanel, ContainersPanel } from './components/ContainersPanel';
+import { MoreHorizontal } from 'lucide-react';
 import { FilesPanel } from './components/FilesPanel';
 import { BatteryPill } from './components/BatteryIndicator';
 import {
@@ -79,6 +86,10 @@ const METRICS_RECONNECT_JITTER_MS = 1_000;
 
 registerServiceWorker();
 
+function connectionKey(server: ManagedServer) {
+  return JSON.stringify([server.id, server.host, server.port, server.username]);
+}
+
 function App() {
   const [servers, setServers] = useState<ServerProfile[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -99,15 +110,27 @@ function App() {
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(() => readDismissedUpdateVersion());
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [profileMessage, setProfileMessage] = useState('');
+  const dirtyFileServers = useRef(new Set<string>());
+  const trackFileDraft = useCallback((id: string, dirty: boolean) => {
+    if (dirty) dirtyFileServers.current.add(id);
+    else dirtyFileServers.current.delete(id);
+  }, []);
+  const preferenceWrites = useRef(Promise.resolve());
   const lastSavedPreferencesRef = useRef('');
   const preferencesLoadSucceededRef = useRef(false);
   const preferencesRef = useRef(preferences);
   const metricsSocketRef = useRef<WebSocket | null>(null);
 
   const orderedServers = useMemo(() => orderServers(servers, preferences.serverOrder), [preferences.serverOrder, servers]);
+  const managedServers = useMemo(() => orderedServers.filter(server => !server.monitorOnly), [orderedServers]);
   const selectedServer = useMemo(() => orderedServers.find((server) => server.id === selectedId), [orderedServers, selectedId]);
+  const managedServer = selectedServer?.monitorOnly ? undefined : selectedServer;
   const selectedMetrics = selectedId ? metricsByServer[selectedId] : undefined;
-  const fleetWallpaperActive = !selectedServer && Boolean(appWallpaper.url) && (activeView === 'overview' || activeView === 'containers');
+  const vitreus = preferences.theme === 'vitreus';
+  const fleetView = !selectedServer && (activeView === 'overview' || activeView === 'containers');
+  const fleetWallpaperActive = !vitreus && fleetView && Boolean(appWallpaper.url);
   const mainPanelClassName = fleetWallpaperActive ? 'main-panel wallpaper-board has-wallpaper' : 'main-panel';
   const mainPanelStyle = fleetWallpaperActive ? ({ backgroundImage: `url("${appWallpaper.url}")` } as React.CSSProperties) : undefined;
   const allContainerCount = useMemo(() => {
@@ -137,6 +160,7 @@ function App() {
 
   const loadServers = useCallback(async () => {
     const response = await fetch('/api/servers');
+    if (!response.ok) throw new Error('Unable to load servers.');
     const data = (await response.json()) as ServerProfile[];
     setServers(data);
     setPreferences((current) => ({
@@ -191,7 +215,7 @@ function App() {
     setPreferenceField('defaultTemperatureReadingByServer', value);
   }, [setPreferenceField]);
 
-  const flushPreferencesSnapshot = useCallback(async (snapshot: AppPreferences, options: { keepalive?: boolean } = {}) => {
+  const saveSnapshot = useCallback(async (snapshot: AppPreferences, options: { keepalive?: boolean } = {}) => {
     const previousSerialized = lastSavedPreferencesRef.current;
 
     if (!previousSerialized) {
@@ -209,17 +233,25 @@ function App() {
     const patch = buildPreferencesPatch(previous, snapshot);
 
     if (Object.keys(patch).length === 0) {
+      setSaveError('');
       lastSavedPreferencesRef.current = JSON.stringify(snapshot);
       return;
     }
 
     try {
       await savePreferencesPatch(patch, { keepalive: options.keepalive === true });
+      setSaveError('');
       lastSavedPreferencesRef.current = JSON.stringify(snapshot);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Unable to save preferences.');
+      setSaveError(error instanceof Error ? error.message : 'Unable to save preferences.');
     }
   }, []);
+
+  // Diff each queued snapshot against the last acknowledged write.
+  const flushPreferencesSnapshot = useCallback((snapshot: AppPreferences, options?: { keepalive?: boolean }) => {
+    preferenceWrites.current = preferenceWrites.current.then(() => saveSnapshot(snapshot, options));
+    return preferenceWrites.current;
+  }, [saveSnapshot]);
 
   useEffect(() => {
     resumeContainerUpdates();
@@ -342,12 +374,6 @@ function App() {
       return;
     }
 
-    const serialized = JSON.stringify(preferences);
-
-    if (serialized === lastSavedPreferencesRef.current) {
-      return;
-    }
-
     const snapshot = preferences;
     const timeout = window.setTimeout(() => {
       void flushPreferencesSnapshot(snapshot);
@@ -363,10 +389,6 @@ function App() {
       }
 
       const snapshot = preferencesRef.current;
-
-      if (JSON.stringify(snapshot) === lastSavedPreferencesRef.current) {
-        return;
-      }
 
       void flushPreferencesSnapshot(snapshot, { keepalive: true });
     };
@@ -526,16 +548,29 @@ function App() {
     };
   }, [activeMetricServerIds, loadMetricsForServers, metricsStreamRefreshRate]);
 
+  useEffect(() => {
+    if (profileOpen && window.matchMedia('(max-width: 1120px)').matches) {
+      document.querySelector('.profile-panel')?.scrollIntoView({ block: 'start' });
+    }
+  }, [profileOpen]);
+
   const startCreate = () => {
     setEditing(false);
     setSelectedId('');
     setForm(emptyForm);
     setProfileOpen(true);
-    setMessage('');
+    setProfileMessage('');
   };
 
   const loadIntoForm = (server: ServerProfile) => {
+    setProfileMessage('');
     setSelectedId(server.id);
+    if (server.monitorOnly) {
+      setEditing(false);
+      setProfileOpen(false);
+      setForm(emptyForm);
+      return;
+    }
     setEditing(true);
     setForm({
       alias: server.alias,
@@ -563,35 +598,33 @@ function App() {
     }
   };
 
-  const showFleet = () => {
+  const showFleet = () => navigateGlass(() => {
     setSelectedId('');
     setEditing(false);
     setForm(emptyForm);
     setProfileOpen(false);
     setActiveView('overview');
-    setMessage('');
-  };
+  }, 'server');
 
-  const showAllContainers = () => {
+  const showAllContainers = () => navigateGlass(() => {
     setSelectedId('');
     setEditing(false);
     setForm(emptyForm);
     setProfileOpen(false);
     setActiveView('containers');
-    setMessage('');
-  };
+  }, 'server');
 
-  const selectServer = (server: ServerProfile) => {
+  const selectServer = (server: ServerProfile) => navigateGlass(() => {
     loadIntoForm(server);
-    setActiveView(serverViewByServer[server.id] ?? 'overview');
-  };
+    setActiveView(server.monitorOnly ? 'overview' : serverViewByServer[server.id] ?? 'overview');
+  }, 'server');
 
-  const selectServerView = (view: ActiveView) => {
+  const selectServerView = (view: ActiveView) => navigateGlass(() => {
     setActiveView(view);
     if (selectedId) {
       setServerViewByServer((current) => ({ ...current, [selectedId]: view }));
     }
-  };
+  }, 'tab');
 
   const reorderServers = useCallback((nextOrder: string[]) => {
     runLayoutTransition(() => setPreferenceField('serverOrder', normalizeServerOrder(servers, nextOrder)));
@@ -600,10 +633,15 @@ function App() {
   const saveServer = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
-    setMessage('');
+    setProfileMessage('');
 
     try {
       const payload = buildPayload(form);
+      if (editing && managedServer && dirtyFileServers.current.has(managedServer.id) &&
+          (payload.host !== managedServer.host || Number(payload.port) !== managedServer.port || payload.username !== managedServer.username)) {
+        setProfileMessage('Save or close the unsaved file in Files before changing the connection.');
+        return;
+      }
       const url = editing && selectedServer ? `/api/servers/${selectedServer.id}` : '/api/servers';
       const response = await fetch(url, {
         method: editing ? 'PUT' : 'POST',
@@ -621,9 +659,9 @@ function App() {
       setSelectedId(saved.id);
       setEditing(true);
       setForm((current) => ({ ...current, password: '', privateKey: '' }));
-      setMessage('Server saved.');
+      setProfileMessage('Server saved.');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Unable to save server.');
+      setProfileMessage(error instanceof Error ? error.message : 'Unable to save server.');
     } finally {
       setBusy(false);
     }
@@ -634,7 +672,14 @@ function App() {
       return;
     }
 
-    if (!window.confirm(`Delete ${selectedServer.alias}? This removes the saved server profile from HomeDashboard.`)) {
+    const warning = dirtyFileServers.current.has(selectedServer.id) ? ' Unsaved file changes will be lost.' : '';
+    const typed = window.prompt(
+      `This removes the saved profile for ${serverSubtitle(selectedServer)} from HomeDashboard.${warning}\n\n` +
+      `Type "${selectedServer.alias}" to delete this profile.`,
+    );
+    if (typed === null) return;
+    if (!typed || typed !== selectedServer.alias) {
+      window.alert('Deletion cancelled. Server name did not match.');
       return;
     }
 
@@ -663,6 +708,7 @@ function App() {
         defaultTemperatureReadingByServer: removeRecordKey(current.defaultTemperatureReadingByServer, selectedServer.id),
         containers: {
           ...current.containers,
+          nameOverrides: stripContainerKeys(current.containers.nameOverrides),
           urlOverrides: stripContainerKeys(current.containers.urlOverrides),
           iconOverrides: stripContainerKeys(current.containers.iconOverrides),
           hiddenByContainer: stripContainerKeys(current.containers.hiddenByContainer),
@@ -678,8 +724,30 @@ function App() {
     }
   };
 
+  const wallpaperControl = fleetView && (
+    <WallpaperUploadControl uploading={wallpaperUploading} onUpload={(file) => void uploadWallpaper(file)} />
+  );
+
   return (
     <main className={preferences.sidebarCollapsed ? 'app-shell sidebar-collapsed' : 'app-shell'}>
+      {vitreus && (
+        <VitreusBar
+          wallpaper={appWallpaper}
+          servers={orderedServers}
+          metrics={metricsByServer}
+          updateReady={Boolean(readyBuild || (appVersion?.update.available && dismissedUpdateVersion !== appVersion.update.latestVersion))}
+          monitoring={viewUsesMetrics(activeView)}
+          selected={selectedServer}
+          containersActive={!selectedServer && activeView === 'containers'}
+          collapsed={preferences.sidebarCollapsed}
+          onToggle={() => setPreferenceField('sidebarCollapsed', !preferences.sidebarCollapsed)}
+          onSelect={selectServer}
+          onFleet={showFleet}
+          onContainers={showAllContainers}
+        >
+          {wallpaperControl}
+        </VitreusBar>
+      )}
       <button
         type="button"
         className="sidebar-restore-tab"
@@ -691,7 +759,7 @@ function App() {
       >
         <PanelLeftOpen size={17} />
       </button>
-      <aside className="sidebar">
+      <aside className="sidebar" inert={vitreus && preferences.sidebarCollapsed}>
         <button type="button" className="sidebar-collapse-tab" title="Hide sidebar" aria-label="Hide sidebar" onClick={() => setPreferenceField('sidebarCollapsed', true)}>
           <PanelLeftClose size={16} />
         </button>
@@ -751,11 +819,11 @@ function App() {
                 <ServerIconBadge server={server} className="sidebar-server-icon" />
                 <span className="server-info">
                   <strong>{server.alias}</strong>
-                  <small>{server.username}@{server.host}:{server.port}</small>
+                  <small>{serverSubtitle(server)}</small>
                 </span>
                 <span className="server-row-badges">
                   <BatteryPill battery={serverMetrics?.battery} className="sidebar-battery-pill" />
-                  <span className="server-auth">{server.authMethod === 'privateKey' ? 'key' : 'pwd'}</span>
+                  {!server.monitorOnly && <span className="server-auth">{server.authMethod === 'privateKey' ? 'key' : 'pwd'}</span>}
                 </span>
               </button>
             );
@@ -785,9 +853,22 @@ function App() {
         </div>
       </aside>
 
-      <section className={selectedServer ? 'workspace' : 'workspace fleet-workspace'}>
+      {(message || saveError) && (
+        <div className="dashboard-notices" aria-label="Dashboard notices">
+          {saveError && <div role="alert">
+            <span>Preferences could not be saved. {saveError}</span>
+            <button className="command" onClick={() => void flushPreferencesSnapshot(preferencesRef.current)}>Retry save</button>
+          </div>}
+          {message && <div role="alert">
+            <span>{message}</span>
+            <button className="icon-command" aria-label="Dismiss notification" onClick={() => setMessage('')}><X size={16} /></button>
+          </div>}
+        </div>
+      )}
+      <section data-glass-item={selectedServer ? 'server/' + selectedServer.id : undefined} className={selectedServer ? 'workspace' : 'workspace fleet-workspace'}>
         {selectedServer && (
         <SelectedServerHeader
+          key={selectedServer.id}
           server={selectedServer}
           metrics={selectedMetrics}
           refreshRate={preferences.serverRefreshRate}
@@ -806,7 +887,7 @@ function App() {
 
         <div className={profileOpen ? 'content-grid with-profile' : 'content-grid'}>
           <section className={mainPanelClassName} style={mainPanelStyle}>
-            {selectedServer && (
+            {managedServer && (
             <div className="tabs">
               <button className={activeView === 'overview' ? 'active' : ''} onClick={() => selectServerView('overview')}>
                 <Activity size={16} /> Overview
@@ -830,56 +911,63 @@ function App() {
             )}
 
             <div className={activeView === 'overview' ? 'view-pane' : 'view-pane hidden'}>
-              {selectedServer ? (
-                <Overview
-                  server={selectedServer}
-                  metrics={selectedMetrics}
-                  onKillProcess={async (pid) => {
-                    if (!selectedServer) {
-                      return;
-                    }
+              <ShowMetricTrends value={vitreus}>
+                {selectedServer ? (
+                  <Overview key={selectedServer.id}
+                    server={selectedServer}
+                    metrics={selectedMetrics}
+                    onKillProcess={async (pid) => {
+                      if (!selectedServer) {
+                        return;
+                      }
 
-                    await killProcess(selectedServer.id, pid);
-                    await loadMetrics(selectedServer.id);
-                  }}
-                  userMountsOnlyByServer={preferences.userMountsOnlyByServer}
-                  defaultDiskMountByServer={preferences.defaultDiskMountByServer}
-                  sectionPreferencesByServer={preferences.overviewSectionsByServer}
-                  onUserMountsOnlyByServerChange={(value) => setPreferenceField('userMountsOnlyByServer', value)}
-                  onDefaultDiskMountByServerChange={(value) => setPreferenceField('defaultDiskMountByServer', value)}
-                  onSectionPreferencesByServerChange={(value) => setPreferenceField('overviewSectionsByServer', value)}
-                />
-              ) : (
-                <FleetOverview
-                  servers={orderedServers}
-                  cachedMetrics={metricsByServer}
-                  refreshRate={preferences.fleetRefreshRate}
-                  metricMode={preferences.fleetMetricMode}
-                  preferredTemperatureByServer={preferences.defaultTemperatureReadingByServer}
-                  defaultDiskMountByServer={preferences.defaultDiskMountByServer}
-                  onRefreshRateChange={(value) => setPreferenceField('fleetRefreshRate', value)}
-                  onMetricModeChange={(value) => setPreferenceField('fleetMetricMode', value)}
-                  onPreferredTemperatureChange={handlePreferredTemperatureChange}
-                  onSelect={selectServer}
-                  onRefreshMetrics={loadMetricsForServers}
-                  onReorder={reorderServers}
-                />
-              )}
+                      await killProcess(selectedServer.id, pid);
+                      await loadMetrics(selectedServer.id);
+                    }}
+                    userMountsOnlyByServer={preferences.userMountsOnlyByServer}
+                    defaultDiskMountByServer={preferences.defaultDiskMountByServer}
+                    sectionPreferencesByServer={preferences.overviewSectionsByServer}
+                    onUserMountsOnlyByServerChange={(value) => setPreferenceField('userMountsOnlyByServer', value)}
+                    onDefaultDiskMountByServerChange={(value) => setPreferenceField('defaultDiskMountByServer', value)}
+                    onSectionPreferencesByServerChange={(value) => setPreferenceField('overviewSectionsByServer', value)}
+                  />
+                ) : (
+                  <FleetOverview
+                    servers={orderedServers}
+                    cachedMetrics={metricsByServer}
+                    refreshRate={preferences.fleetRefreshRate}
+                    metricMode={preferences.fleetMetricMode}
+                    preferredTemperatureByServer={preferences.defaultTemperatureReadingByServer}
+                    defaultDiskMountByServer={preferences.defaultDiskMountByServer}
+                    onRefreshRateChange={(value) => setPreferenceField('fleetRefreshRate', value)}
+                    onMetricModeChange={(value) => navigateGlass(() => setPreferenceField('fleetMetricMode', value), 'layout')}
+                    onPreferredTemperatureChange={handlePreferredTemperatureChange}
+                    onSelect={selectServer}
+                    onRefreshMetrics={loadMetricsForServers}
+                    onReorder={reorderServers}
+                  />
+                )}
+              </ShowMetricTrends>
             </div>
             <div className={activeView === 'files' ? 'view-pane' : 'view-pane hidden'}>
-              <FilesPanel server={selectedServer} visible={activeView === 'files'} />
+              {managedServers.map(server => (
+                <FilesPanel key={connectionKey(server)} server={server} onDirtyChange={trackFileDraft} visible={activeView === 'files' && server.id === selectedId} />
+              ))}
             </div>
-            <TerminalSessions servers={orderedServers} activeServerId={selectedId} visible={activeView === 'terminal'} />
+            <TerminalSessions servers={managedServers} activeServerId={managedServer?.id ?? ''} visible={activeView === 'terminal'} />
             <div className={activeView === 'vnc' ? 'view-pane' : 'view-pane hidden'}>
-              <VncPanel key={selectedServer?.id} server={selectedServer} visible={activeView === 'vnc'} />
+              <VncPanel key={selectedServer?.id} server={managedServer} visible={activeView === 'vnc'} />
             </div>
             <div className={activeView === 'services' ? 'view-pane' : 'view-pane hidden'}>
-              <ServicesPanel server={selectedServer} visible={activeView === 'services'} />
+              {managedServers.map(server => (
+                <ServicesPanel key={connectionKey(server)} server={server} visible={activeView === 'services' && server.id === selectedId} />
+              ))}
             </div>
             <div className={activeView === 'containers' ? 'view-pane' : 'view-pane hidden'}>
-              {activeView === 'containers' && (selectedServer ? (
+              {activeView === 'containers' && (managedServer ? (
                 <ContainersPanel
-                  server={selectedServer}
+                  key={managedServer.id}
+                  server={managedServer}
                   metrics={selectedMetrics}
                   onRefreshMetrics={() => selectedServer && void loadMetrics(selectedServer.id)}
                   onControlContainer={async (containerId, action) => {
@@ -895,7 +983,7 @@ function App() {
                 />
               ) : (
                 <AllContainersPanel
-                  servers={orderedServers}
+                  servers={managedServers}
                   cachedMetrics={metricsByServer}
                   onRefreshMetrics={loadMetricsForServers}
                   onBack={showFleet}
@@ -919,13 +1007,11 @@ function App() {
                 </button>
               </div>
               <ServerForm form={form} setForm={setForm} busy={busy} editing={editing} onSubmit={saveServer} />
-              {message && <p className="message">{message}</p>}
+              {profileMessage && <p className="message" role="status">{profileMessage}</p>}
             </section>
           )}
         </div>
-        {!selectedServer && (activeView === 'overview' || activeView === 'containers') && (
-          <WallpaperUploadControl uploading={wallpaperUploading} onUpload={(file) => void uploadWallpaper(file)} />
-        )}
+        {!vitreus && wallpaperControl}
       </section>
     </main>
   );
@@ -1132,7 +1218,7 @@ function VncPopoutApp({ serverId }: { serverId: string }) {
           throw new Error('Unable to load servers.');
         }
 
-        const selectedServer = body.find((candidate) => candidate.id === serverId);
+        const selectedServer = body.find((candidate) => !candidate.monitorOnly && candidate.id === serverId);
 
         if (!selectedServer) {
           throw new Error('Server was not found.');
@@ -1163,6 +1249,7 @@ function VncPopoutApp({ serverId }: { serverId: string }) {
           popout
           initialHost={initialHost}
           initialPort={initialPort}
+          initialService={params.get('service') || undefined}
           initialMagnified={initialMagnified}
           initialViewOnly={initialViewOnly}
         />
@@ -1205,17 +1292,20 @@ function SelectedServerHeader({
   onDelete: () => void;
   busy: boolean;
 }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [temperatureOverride, setTemperatureOverride] = useState<TemperatureReading | undefined>();
   const [temperatureDialogOpen, setTemperatureDialogOpen] = useState(false);
   const [nethogsDialogOpen, setNethogsDialogOpen] = useState(false);
   const selectedTemperatureKey = preferredTemperatureByServer[server.id];
-  const displayedTemperature = temperatureOverride ?? metrics?.temperature;
+  const displayedTemperature = (server.monitorOnly
+    ? findTemperatureReading(metrics?.sensorReadings ?? [], selectedTemperatureKey)
+    : temperatureOverride) ?? metrics?.temperature;
   const onlineState = metrics?.online === true ? 'online' : metrics?.online === false ? 'offline' : 'unknown';
   const metricRefreshLabel = onlineState === 'offline' ? 'Retry' : 'Metrics';
   const metricRefreshTitle = onlineState === 'offline' ? 'Retry metrics using a fresh SSH connection' : 'Refresh metrics';
 
   useEffect(() => {
-    if (!selectedTemperatureKey) {
+    if (server.monitorOnly || !selectedTemperatureKey) {
       setTemperatureOverride(undefined);
       return;
     }
@@ -1237,7 +1327,7 @@ function SelectedServerHeader({
     return () => {
       cancelled = true;
     };
-  }, [selectedTemperatureKey, server.id]);
+  }, [selectedTemperatureKey, server.id, server.monitorOnly]);
 
   useEffect(() => {
     if (!temperatureDialogOpen && !nethogsDialogOpen) {
@@ -1264,7 +1354,7 @@ function SelectedServerHeader({
 
   return (
     <>
-      <header className={`topbar server-topbar ${onlineState}`}>
+      <header className={`topbar server-topbar ${onlineState}`} data-expanded={detailsOpen}>
         <div className="server-topbar-primary">
           <button type="button" className="icon-command header-back-command" title="Back to fleet overview" aria-label="Back to fleet overview" onClick={onBack}>
             <ArrowLeft size={16} />
@@ -1274,11 +1364,13 @@ function SelectedServerHeader({
             <span className={`status-orb ${onlineState}`} />
           </span>
           <div className="server-topbar-title">
-            <small>Active server</small>
+            <small>{server.monitorOnly ? 'Device monitor' : 'Active server'}</small>
             <h1>{server.alias}</h1>
-            <p>{server.username}@{server.host}:{server.port}</p>
+            <p>{serverSubtitle(server)}</p>
           </div>
         </div>
+        <button className="command server-details-toggle" aria-expanded={detailsOpen} aria-label="Server details and actions"
+          onClick={() => setDetailsOpen(!detailsOpen)}><MoreHorizontal size={18} /></button>
         <div className="server-topbar-metrics" aria-label="Active server quick metrics">
           <div className="server-topbar-metric-row">
             <CompactMetric
@@ -1301,9 +1393,9 @@ function SelectedServerHeader({
             icon={<Network size={15} />}
             iconClassName="network"
             value={<NetworkRatePair receiveBytesPerSecond={metrics?.network?.receiveBytesPerSecond} transmitBytesPerSecond={metrics?.network?.transmitBytesPerSecond} />}
-            actionIcon={<ExternalLink size={11} />}
-            title="Show nethogs network processes"
-            onClick={() => setNethogsDialogOpen(true)}
+            actionIcon={server.monitorOnly ? undefined : <ExternalLink size={11} />}
+            title={server.monitorOnly ? 'Network traffic' : 'Show nethogs network processes'}
+            onClick={server.monitorOnly ? undefined : () => setNethogsDialogOpen(true)}
           />
         </div>
         <div className="server-topbar-controls">
@@ -1320,14 +1412,14 @@ function SelectedServerHeader({
               <RefreshRateSelect value={refreshRate} onChange={onRefreshRateChange} />
             </div>
           )}
-          <div className="actions server-topbar-actions">
+          {!server.monitorOnly && <div className="actions server-topbar-actions">
             <button className="command" onClick={onEdit}>
               <Edit3 size={16} /> Edit
             </button>
             <button className="danger" onClick={onDelete} disabled={busy}>
-              <Trash2 size={16} /> Delete
+              <Trash2 size={16} /> Delete profile
             </button>
-          </div>
+          </div>}
         </div>
       </header>
       {temperatureDialogOpen && (

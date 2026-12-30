@@ -5,14 +5,10 @@ export interface DragPreviewHandle {
   finish: (target?: HTMLElement | null) => void;
 }
 
-export function createDragPreview(event: ReactDragEvent<HTMLElement>): DragPreviewHandle {
-  const source = event.currentTarget;
-  const rect = source.getBoundingClientRect();
+export function cloneDragCard(source: HTMLElement, rect: DOMRect) {
   const clone = source.cloneNode(true) as HTMLElement;
-  const pointerOffsetX = event.clientX - rect.left;
-  const pointerOffsetY = event.clientY - rect.top;
-  let cleanedUp = false;
-
+  clone.inert = true;
+  delete clone.dataset.lens;
   clone.classList.add('drag-floating-preview');
   clone.removeAttribute('draggable');
   clone.style.position = 'fixed';
@@ -24,7 +20,15 @@ export function createDragPreview(event: ReactDragEvent<HTMLElement>): DragPrevi
   clone.style.zIndex = '10000';
   clone.style.viewTransitionName = 'none';
   document.body.append(clone);
+  return clone;
+}
 
+export function createDragPreview(event: ReactDragEvent<HTMLElement>): DragPreviewHandle {
+  const rect = event.currentTarget.getBoundingClientRect();
+  const clone = cloneDragCard(event.currentTarget, rect);
+  const pointerOffsetX = event.clientX - rect.left;
+  const pointerOffsetY = event.clientY - rect.top;
+  let cleanedUp = false;
   hideNativeDragImage(event);
 
   const setPosition = (clientX: number, clientY: number) => {

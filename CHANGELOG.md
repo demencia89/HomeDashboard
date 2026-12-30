@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0 - 2026-12-30
+
+- Confirm **Delete profile** by typing the saved server name exactly. The prompt identifies the connection and warns about unsaved file edits. Removing a profile leaves the remote server and its containers running.
+- Try **Vitreus** in the theme picker for adjustable glass effects, a floating navigation bar and gauge trends. Icons stay sharp on hover and steady readings stay clear. Fleet **List** mode lines up readings across servers.
+- Use compact layouts and action menus on phones. Filter services and containers, search logs and customize app names, icons and links.
+- Close the file editor with **Close** or Escape. Save, discard or keep editing when prompted. Drafts stay with each server in the current tab, and file actions use the directory shown in the list.
+- Protect unsaved Compose edits, keep service feedback on the correct server and retry failed preference saves from the dashboard.
+- See available container updates and review proposed version changes for supported pinned images before applying them.
+- Add optional read-only Android monitors through a Linux guest or direct uploads. Connect to supported VNC services through private sockets over SSH.
+
 ## 1.4.0 - 2026-12-05
 
 - Install official releases from the sidebar on Linux Docker Compose hosts with the optional host updater. Review the release notes and confirm the version. The updater verifies the image checksum, checks startup health, and restores the previous image if startup fails.

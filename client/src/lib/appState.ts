@@ -59,3 +59,7 @@ export function mergeMetricsSnapshot(_previous: SystemMetrics | undefined, next:
 export function viewTransitionName(prefix: string, value: string): string {
   return `${prefix}-${value.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
 }
+
+export function serverSubtitle(server: ServerProfile): string {
+  return server.monitorOnly ? server.host : server.username + '@' + server.host + ':' + server.port;
+}

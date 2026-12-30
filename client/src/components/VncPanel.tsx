@@ -9,7 +9,6 @@ import {
   connectionButtonLabel,
   connectionLabel,
   healthChipClass,
-  listenerLabel,
   prioritizeVncServices,
   serviceActionPastTense,
   serviceDisplayName,
@@ -38,6 +37,7 @@ export function VncPanel({
   popout = false,
   initialHost,
   initialPort,
+  initialService,
   initialMagnified = true,
   initialViewOnly = true,
 }: {
@@ -46,6 +46,7 @@ export function VncPanel({
   popout?: boolean;
   initialHost?: string;
   initialPort?: string;
+  initialService?: string;
   initialMagnified?: boolean;
   initialViewOnly?: boolean;
 }) {
@@ -60,7 +61,7 @@ export function VncPanel({
   const serverId = server?.id;
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
-  const hasExplicitTarget = Boolean(initialHost || initialPort);
+  const hasExplicitTarget = Boolean(initialHost || initialPort || initialService);
   const host = (hasExplicitTarget ? initialHost : status?.preferredHost) || '127.0.0.1';
   const port = String((hasExplicitTarget ? initialPort : status?.preferredPort) || 5900);
   const [credentialFields, setCredentialFields] = useState<(keyof RfbCredentials)[]>([]);
@@ -73,7 +74,14 @@ export function VncPanel({
   const [pendingServiceAction, setPendingServiceAction] = useState<SystemdServiceAction | ''>('');
   const [selectedGraphicalServiceKey, setSelectedGraphicalServiceKey] = useState('');
   const [pendingGraphicalServiceAction, setPendingGraphicalServiceAction] = useState<SystemdServiceAction | ''>('');
+  const [showDetails, setShowDetails] = useState(false);
   const [systemServicesHelpOpen, setSystemServicesHelpOpen] = useState(false);
+  const services = filterMaskedServices(status?.services ?? []);
+  const vncServices = prioritizeVncServices(services);
+  const defaultService = vncServices.find((service) => service.activeState === 'active' && !service.browserSocket)
+    ?? vncServices.find((service) => service.activeState === 'active') ?? vncServices[0];
+  const selectedService = vncServices.find((service) => serviceKey(service) === selectedServiceKey) ?? defaultService;
+  const socketService = hasExplicitTarget ? initialService : selectedService?.browserSocket ? selectedService.name : undefined;
   const connected = connectionState === 'connected';
   const viewerMode: VncViewerMode = popout && viewerMagnified ? 'height-follow' : viewerMagnified ? 'native-follow' : 'fit';
 
@@ -117,13 +125,13 @@ export function VncPanel({
     setCredentialFields([]);
     setViewOnly(initialViewOnly);
     setViewerMagnified(initialMagnified);
-    setSelectedServiceKey('');
+    setSelectedServiceKey(initialService ? `user:${initialService}` : '');
     setPendingServiceAction('');
     setSelectedGraphicalServiceKey('');
     setPendingGraphicalServiceAction('');
     popoutAutoConnectAttemptedRef.current = false;
     disconnectVnc();
-  }, [disconnectVnc, initialHost, initialMagnified, initialPort, initialViewOnly, server?.id]);
+  }, [disconnectVnc, initialHost, initialMagnified, initialPort, initialService, initialViewOnly, server?.id]);
 
   useEffect(() => {
     rfbRef.current && (rfbRef.current.viewOnly = viewOnly);
@@ -144,9 +152,8 @@ export function VncPanel({
       return;
     }
 
-    const activeService = vncServices.find((service) => service.activeState === 'active');
-    setSelectedServiceKey(serviceKey(activeService ?? vncServices[0]));
-  }, [selectedServiceKey, status]);
+    if (defaultService) setSelectedServiceKey(serviceKey(defaultService));
+  }, [defaultService, selectedServiceKey, status]);
 
   useEffect(() => {
     if (!status) return;
@@ -307,12 +314,18 @@ export function VncPanel({
     try {
       const [{ default: RfbClient }, url] = await Promise.all([
         import('@novnc/novnc'),
-        buildWebSocketUrl(`/api/servers/${server.id}/vnc/socket`, {
+        buildWebSocketUrl(`/api/servers/${server.id}/vnc/socket`, socketService ? { service: socketService } : {
           host: host.trim() || '127.0.0.1',
           port: portNumber,
         }),
       ]);
       rfb = new RfbClient(viewerRef.current, url);
+      // noVNC 1.7 offers Apple Remote Desktop auth even on HTTP origins,
+      // where the Web Crypto AES operation it needs is unavailable.
+      if (socketService && !window.crypto.subtle) {
+        const supports = rfb._isSupportedSecurityType.bind(rfb);
+        rfb._isSupportedSecurityType = (type) => type !== 30 && supports(type);
+      }
     } catch (error) {
       setConnectionState('idle');
       setMessage(error instanceof Error ? error.message : 'Unable to load VNC client.');
@@ -366,7 +379,7 @@ export function VncPanel({
       securityError = event.detail.reason || 'VNC authentication failed.';
       setMessage(securityError);
     });
-  }, [connectionState, host, port, server, viewOnly, viewerMode]);
+  }, [connectionState, host, port, server, socketService, viewOnly, viewerMode]);
 
   useEffect(() => {
     if (!popout || !visible || !server || connectionState !== 'idle' || popoutAutoConnectAttemptedRef.current) {
@@ -376,7 +389,7 @@ export function VncPanel({
     if (!hasExplicitTarget) {
       const vncServices = prioritizeVncServices(status?.services ?? []);
       const activeService = vncServices.find((service) => service.activeState === 'active');
-      const ready = (status?.listeners ?? []).length > 0 && (!vncServices.length || Boolean(activeService));
+      const ready = (Boolean(socketService) || (status?.listeners ?? []).length > 0) && (!vncServices.length || Boolean(activeService));
 
       if (!ready) {
         return;
@@ -388,7 +401,7 @@ export function VncPanel({
       void connectVnc();
     }, 80);
     return () => window.clearTimeout(timeout);
-  }, [connectVnc, connectionState, hasExplicitTarget, popout, server, status, visible]);
+  }, [connectVnc, connectionState, hasExplicitTarget, popout, server, socketService, status, visible]);
 
   const handleViewerPointerFollow = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     if (!viewerMagnified || !connected) {
@@ -460,21 +473,19 @@ export function VncPanel({
     return <div className="empty-state">No server selected.</div>;
   }
 
-  const services = filterMaskedServices(status?.services ?? []);
-  const vncServices = prioritizeVncServices(services);
   const graphicalServices = prioritizeGraphicalServices(filterMaskedServices(status?.graphicalServices ?? []));
   const listeners = status?.listeners ?? [];
-  const selectedService = vncServices.find((service) => serviceKey(service) === selectedServiceKey)
-    ?? vncServices.find((service) => service.activeState === 'active')
-    ?? vncServices[0];
   const selectedGraphicalService = graphicalServices.find((service) => serviceKey(service) === selectedGraphicalServiceKey)
     ?? graphicalServices.find((service) => service.activeState === 'active')
     ?? graphicalServices[0];
   const selectedServiceReady = !selectedService || selectedService.activeState === 'active';
-  const vncReady = listeners.length > 0 && selectedServiceReady;
+  const listenerReady = socketService
+    ? vncServices.some((service) => service.scope === 'user' && service.name === socketService && service.browserSocket)
+    : listeners.length > 0;
+  const vncReady = listenerReady && selectedServiceReady;
   const serviceActionTitle = selectedService?.activeState === 'active' ? 'Stop service' : 'Start service';
   const graphicalServiceActionTitle = selectedGraphicalService?.activeState === 'active' ? 'Stop service' : 'Start service';
-  const targetLabel = `${host || '127.0.0.1'}:${port || '5900'}`;
+  const targetLabel = socketService ? `${socketService} (private socket)` : `${host}:${port}`;
   const connectionActionDisabled = connectionState === 'connecting' || connectionState === 'disconnecting' || (!connected && !vncReady);
   const connectionActionReady = vncReady && connectionState === 'idle';
 
@@ -494,11 +505,13 @@ export function VncPanel({
 
     const params = new URLSearchParams();
 
-    if (host.trim()) {
+    if (socketService) {
+      params.set('service', socketService);
+    } else if (host.trim()) {
       params.set('host', host.trim());
     }
 
-    if (port.trim()) {
+    if (!socketService && port.trim()) {
       params.set('port', port.trim());
     }
 
@@ -595,7 +608,13 @@ export function VncPanel({
         <SystemServicesHelpDialog onClose={() => setSystemServicesHelpOpen(false)} />
       )}
 
-      <div className="vnc-health-row" aria-busy={loading}>
+      {status && (
+        <button className="command vnc-details-toggle" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)}>
+          {connected ? 'Connected' : !selectedServiceReady ? 'Service inactive' : !listenerReady ? 'No listener detected' : 'Ready to connect'}
+          {showDetails ? ' · Hide details' : ' · Details'}
+        </button>
+      )}
+      <div className="vnc-health-row" data-expanded={showDetails} aria-busy={loading}>
         {status && (
           <>
             {selectedService ? (
@@ -616,6 +635,7 @@ export function VncPanel({
             {vncServices.length > 1 && (
               <select
                 className="vnc-service-select"
+                disabled={connectionState !== 'idle'}
                 value={selectedService ? serviceKey(selectedService) : ''}
                 onChange={(event) => setSelectedServiceKey(event.target.value)}
                 aria-label="Select VNC service"
@@ -654,7 +674,7 @@ export function VncPanel({
                 ))}
               </select>
             )}
-            <span className={healthChipClass(listeners.length > 0, true)}>{listeners.length ? `Listener ${listenerLabel(listeners[0])}` : 'No listener detected'}</span>
+            <span className={healthChipClass(listenerReady, true)}>{listenerReady ? `Listener ${targetLabel}` : 'No listener detected'}</span>
             <span className={healthChipClass(connected, true)}>{connectionLabel(connectionState)}</span>
           </>
         )}

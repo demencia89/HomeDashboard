@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { findNewerImage, numberedImage } from './imageReleases.js';
 import type { ConnectConfig } from 'ssh2';
 import type { KeyStore } from '../storage/key-store.js';
 import type { ServerProfileStore } from './sshConnection.js';
@@ -240,19 +241,54 @@ export interface ImageUpdateResult {
   status: ImageUpdateStatus;
   image: string;
   imageId: string;
+  pinnedImage?: string;
+  runningImage?: string;
+}
+
+export interface PinConfirmation {
+  from: string;
+  to: string;
 }
 
 const pendingImageChecks = new Map<string, Promise<ImageUpdateResult>>();
 const imageUpdatesInProgress = new Set<string>();
 const imageIdPattern = /^sha256:[a-f0-9]{64}$/;
 
+// Run on the Docker host so polling doesn't require a new SSH session each time.
+// A replacement can exit between "compose up" returning and the first inspect.
+export const IMAGE_STARTUP_CHECK = `
+replacement=$(compose ps --all --quiet "$service")
+if [ -z "$replacement" ] || [ "$replacement" = "$selected" ]; then echo unverified; exit 0; fi
+elapsed=0
+while :; do
+  snapshot=$(engine inspect --type container --format '{{.Image}} {{.State.Status}} {{.RestartCount}} {{with index .State "Health"}}{{.Status}}{{else}}none{{end}}' "$replacement") || { echo unverified; exit 0; }
+  read -r deployed_image state restarts health <<EOF
+$snapshot
+EOF
+  if [ "$deployed_image" != "$candidate" ]; then echo unverified; exit 0; fi
+  # Once the new image has started, keep its pin in sync with the container.
+  # Reverting it could start an older database against newly migrated data.
+  committed=yes
+  if [ "$state" != running ] || [ "$restarts" != 0 ]; then echo unstable; exit 0; fi
+  case "$health" in
+    unhealthy) echo unhealthy; exit 0 ;;
+    healthy|none) if [ "$elapsed" -ge 20 ]; then break; fi ;;
+    starting) ;;
+    *) echo unverified; exit 0 ;;
+  esac
+  if [ "$elapsed" -ge 180 ]; then echo still_starting; exit 0; fi
+  sleep 2
+  elapsed=$((elapsed + 2))
+done
+echo "updated $candidate"`;
+
 export async function updateDockerServiceImage(
-  store: ServerProfileStore, keyStore: KeyStore, serverId: string, containerId: string, expectedImage?: string,
+  store: ServerProfileStore, keyStore: KeyStore, serverId: string, containerId: string, expectedImage?: string, pin?: PinConfirmation,
 ): Promise<ImageUpdateResult> {
   assertValidContainerId(containerId);
   if (expectedImage !== undefined && !imageIdPattern.test(expectedImage)) throw new Error('Invalid image confirmation.');
 
-  if (expectedImage !== undefined) return runImageUpdate(store, keyStore, serverId, containerId, expectedImage);
+  if (expectedImage !== undefined) return runImageUpdate(store, keyStore, serverId, containerId, expectedImage, pin);
 
   const key = JSON.stringify([serverId, containerId]);
   const pending = pendingImageChecks.get(key);
@@ -267,7 +303,7 @@ export async function updateDockerServiceImage(
 }
 
 async function runImageUpdate(
-  store: ServerProfileStore, keyStore: KeyStore, serverId: string, containerId: string, expectedImage?: string,
+  store: ServerProfileStore, keyStore: KeyStore, serverId: string, containerId: string, expectedImage?: string, pin?: PinConfirmation,
 ): Promise<ImageUpdateResult> {
   const target = await resolveSshTarget(store, keyStore, serverId);
   const run = (command: string, timeoutMs = 60_000) => runDockerShellCommand(target.connectConfig, target.isLocal, command, timeoutMs);
@@ -279,7 +315,8 @@ async function runImageUpdate(
     throw new Error('This container was not created from a discoverable Docker Compose file.');
   }
 
-  const lock = JSON.stringify([serverId, project, service]);
+  // Services in the same project may share the Compose file being edited.
+  const lock = JSON.stringify([serverId, project]);
   if (imageUpdatesInProgress.has(lock)) throw new Error('An image update is already in progress for this service.');
   imageUpdatesInProgress.add(lock);
   try {
@@ -297,15 +334,39 @@ compose() { engine compose ${projectArgs} "$@"; }
 service=${shellQuote(service)}
 `;
     // Read the effective service from the full project, including override files.
-    const model = (await run(buildPosixShellCommand(prelude + 'compose config --format json "$service"'))).stdout;
-    const definition = JSON.parse(model).services?.[service];
-    const image = definition?.image;
-    if (definition?.build || typeof image !== 'string' || !image || image.startsWith('-')) {
+    const details = (await run(buildPosixShellCommand(prelude + `
+engine inspect --format '{{.Config.Image}}' "$container"
+compose config --format json "$service"`))).stdout;
+    const runningImage = details.split('\n', 1)[0].trim();
+    const definition = JSON.parse(details.slice(details.indexOf('\n') + 1)).services?.[service];
+    const configured = definition?.image;
+    if (definition?.build || typeof configured !== 'string' || !configured || configured.startsWith('-')) {
       throw new Error('Image updates require a Compose service with a registry image and no local build.');
     }
+    const pinnedImage = numberedImage(configured) ? configured : undefined;
+    const image = await findNewerImage(configured).catch(() => {
+      throw new Error('Unable to check numbered releases. Try again later.');
+    }) ?? configured;
+    const changingPin = image !== configured;
+    if (expectedImage && (pinnedImage || pin) && (!pinnedImage || pin?.from !== configured || pin.to !== image)) {
+      throw new Error('The image changed after the update check. Check again to review it.');
+    }
+    // A tag may have been edited by hand. Reconstruct the deployed configuration
+    // in memory and require its exact hash before allowing an image-only change.
+    const imageChanged = runningImage !== configured;
+    const repository = (ref: string) => ref.replace(/:[^/:]+$/, '');
+    if (imageChanged && (runningImage.includes('@') || configured.includes('@') || repository(runningImage) !== repository(configured))) {
+      throw new Error('The Compose configuration has changed since deployment. Review it in Settings first.');
+    }
+    const overrideHash = (ref: string, scope: string) =>
+      `printf '%s\\n' ${shellQuote(JSON.stringify({ services: { [service]: { image: ref } } }))} | engine compose ${projectArgs} -f - config --hash ${shellQuote(scope)}`;
+    const change = changingPin && expectedImage
+      ? buildPinChange(paths, configured, image, overrideHash(image, '*'))
+      : '';
     const check = `
 image=${shellQuote(image)}
 expected=${shellQuote(expectedImage ?? '')}
+changing_pin=${changingPin ? 'yes' : 'no'}
 check_service() {
   selected=$(engine inspect --format '{{.Id}}' "$container")
   members=$(compose ps --all --quiet "$service")
@@ -313,7 +374,8 @@ check_service() {
     echo inactive; exit 0
   fi
   deployed=$(engine inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$selected")
-  hash=$(compose config --hash "$service")
+  hash=$(${imageChanged ? overrideHash(runningImage, service) : 'compose config --hash "$service"'})
+  ${imageChanged ? `if [ "$(compose config --hash "$service")" != "$(${overrideHash(configured, service)})" ]; then echo drift; exit 0; fi` : ''}
   if ! printf '%s\\n' "$hash" | grep -Fxq "$service $deployed"; then echo drift; exit 0; fi
   running=$(engine inspect --format '{{.Image}}' "$selected")
 }
@@ -326,43 +388,101 @@ if engine buildx version >/dev/null 2>&1; then
   manifest=$(engine buildx imagetools inspect "$image")
   digest=$(printf '%s\\n' "$manifest" | sed -n 's/^Digest:[[:space:]]*//p')
   if ! printf '%s\\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then echo invalid_manifest; exit 0; fi
-  if [ "$running" = "$digest" ] || has_digest "$running" "$digest"; then echo "current $running"; exit 0; fi
+  if [ "$changing_pin" = no ] && { [ "$running" = "$digest" ] || has_digest "$running" "$digest"; }; then echo "current $running"; exit 0; fi
   if [ -z "$expected" ]; then echo "available $digest"; exit 0; fi
   if [ "$expected" != "$digest" ]; then echo changed; exit 0; fi
-  if ! has_digest "$image" "$digest"; then compose pull --policy always --quiet "$service" >&2; fi
+  if ! has_digest "$image" "$digest"; then
+    if [ "$changing_pin" = yes ]; then engine pull --quiet "$image" >&2; else compose pull --policy always --quiet "$service" >&2; fi
+  fi
   candidate=$(engine image inspect --format '{{.Id}}' "$image")
   if [ "$candidate" != "$digest" ] && ! has_digest "$candidate" "$digest"; then echo changed; exit 0; fi
 else
   # Compose-only hosts retain the pull-based check and local image ID confirmation.
-  if [ -z "$expected" ]; then compose pull --policy always --quiet "$service" >&2; fi
+  if [ -z "$expected" ]; then
+    if [ "$changing_pin" = yes ]; then engine pull --quiet "$image" >&2; else compose pull --policy always --quiet "$service" >&2; fi
+  fi
   candidate=$(engine image inspect --format '{{.Id}}' "$image")
-  if [ "$running" = "$candidate" ]; then echo "current $candidate"; exit 0; fi
+  if [ "$changing_pin" = no ] && [ "$running" = "$candidate" ]; then echo "current $candidate"; exit 0; fi
   if [ -z "$expected" ]; then echo "available $candidate"; exit 0; fi
   if [ "$expected" != "$candidate" ]; then echo changed; exit 0; fi
 fi
 check_service
-if [ "$running" = "$candidate" ]; then echo "current $candidate"; exit 0; fi
+if [ "$changing_pin" = no ] && [ "$running" = "$candidate" ]; then echo "current $candidate"; exit 0; fi
+${change}
 compose up -d --no-deps --no-build --pull never --force-recreate "$service" >&2
-replacement=$(compose ps --quiet "$service")
-if [ -z "$replacement" ] || [ "$(engine inspect --format '{{.Image}}' "$replacement")" != "$candidate" ]; then
-  echo unverified; exit 0
-fi
-echo "updated $candidate"`;
+${IMAGE_STARTUP_CHECK}`;
     const timeout = expectedImage === undefined ? 5 * 60_000 : 30 * 60_000;
     const output = (await run(buildPosixShellCommand(prelude + check), timeout)).stdout.trim();
     const [status, imageId] = output.split(/\s+/);
+    if (status === 'indirect_pin') throw new Error('This pin is shared or defined indirectly. Edit the image in Compose Settings.');
     if (status === 'inactive') throw new Error('Select a running, single-container Compose service and try again.');
     if (status === 'drift') throw new Error('The Compose configuration has changed since deployment. Review it in Settings first.');
     if (status === 'invalid_manifest') throw new Error('The registry did not return a valid image digest.');
     if (status === 'changed') throw new Error('The image changed after the update check. Check again to review it.');
     if (status === 'unverified') throw new Error('Compose finished, but the replacement could not be verified. Check the service logs.');
+    if (status === 'unstable') throw new Error('The updated container stopped or restarted during startup. Check its logs.');
+    if (status === 'unhealthy') throw new Error('The updated container failed its Docker health check. Check its logs.');
+    if (status === 'still_starting') throw new Error('The updated container is still starting after three minutes. Check its health and logs.');
     if (!imageIdPattern.test(imageId) || (status !== 'current' && status !== 'available' && status !== 'updated')) {
       throw new Error('Unexpected image update response.');
     }
-    return { status, image, imageId };
+    return { status, image, imageId, pinnedImage, runningImage: imageChanged ? runningImage : undefined };
   } finally {
     imageUpdatesInProgress.delete(lock);
   }
+}
+
+// Change one literal image line, preserving comments, quoting and file ownership.
+// Compare every service hash with an in-memory override before starting anything.
+export function buildPinChange(
+  paths: ResolvedDockerComposePaths, from: string, to: string, expectedHashes: string,
+): string {
+  return `
+file=${shellQuote(paths.composeFile)}
+workdir=${shellQuote(paths.workingDir)}
+${composePathGuardScript()}
+file="$file_real"
+write_file() { "$@"; }
+if [ ! -w "$file" ] || [ ! -w "$(dirname "$file")" ]; then
+  write_file() { run_privileged "$@"; }
+fi
+before=${shellQuote(from)}
+after=${shellQuote(to)}
+wanted=$(${expectedHashes})
+backup=$(write_file mktemp "$file.homedashboard.bak.XXXXXXXX")
+write_file cp -p "$file" "$backup"
+tmp=$(write_file mktemp "$file.homedashboard.tmp.XXXXXXXX")
+committed=no
+swapped=no
+finish_edit() {
+  write_file rm -f "$tmp"
+  if [ "$swapped" = no ]; then
+    write_file rm -f "$backup"
+  elif [ "$committed" = no ]; then
+    write_file mv "$backup" "$file"
+  fi
+}
+trap finish_edit EXIT
+write_file cp -p "$backup" "$tmp"
+line=$(write_file awk -v old="$before" '
+  /^[[:space:]]*image:[[:space:]]+/ {
+    value=$0
+    sub(/^[[:space:]]*image:[[:space:]]+/, "", value)
+    sub(/[[:space:]]+#.*$/, "", value)
+    sub(/[[:space:]]+$/, "", value)
+    if (value==old || value=="\\"" old "\\"" || value=="\\047" old "\\047") print NR
+  }' "$backup")
+case "$line" in ''|*[!0-9]*) echo indirect_pin; exit 0 ;; esac
+# The line number and literal token are checked above. Only replace that token.
+write_file awk -v line="$line" -v old="$before" -v new="$after" '
+  NR==line { pos=index($0,old); $0=substr($0,1,pos-1) new substr($0,pos+length(old)) }
+  { print }' "$backup" | write_file tee "$tmp" >/dev/null
+check_service
+if ! write_file cmp -s "$backup" "$file"; then echo drift; exit 0; fi
+write_file mv "$tmp" "$file"
+swapped=yes
+if [ "$(compose config --hash '*')" != "$wanted" ]; then echo indirect_pin; exit 0; fi
+`;
 }
 
 function assertValidDockerAction(action: string): asserts action is DockerContainerAction {
@@ -456,7 +576,7 @@ function getLocalContainerLogs(containerId: string, tail: number): Promise<strin
   });
 }
 
-function runLocalShellCommand(command: string, timeoutMs: number): Promise<ShellCommandResult> {
+export function runLocalShellCommand(command: string, timeoutMs: number): Promise<ShellCommandResult> {
   return new Promise((resolve, reject) => {
     execFile(
       '/bin/sh',
@@ -483,7 +603,7 @@ const DOCKER_UNAVAILABLE_MESSAGE = 'Docker is not accessible on this server.';
  * login shell. SSH exec runs the command through `$SHELL -c`, which breaks on
  * fish (and bash-isms fail under dash), so the payload must never depend on it.
  */
-function buildPosixShellCommand(script: string): string {
+export function buildPosixShellCommand(script: string): string {
   return `/bin/sh -c ${shellQuote(`${REMOTE_PATH_PREFIX}\n${script}`)}`;
 }
 

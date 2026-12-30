@@ -1725,131 +1725,11 @@ button:disabled {
   white-space: nowrap;
 }
 
-.fleet-card-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 9px;
-}
-
 .fleet-card-gauges {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   align-items: stretch;
-}
-
-.mini-stat {
-  --mini-color: var(--teal);
-  position: relative;
-  overflow: hidden;
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-  min-height: 72px;
-  padding: 10px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0;
-  text-transform: uppercase;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--mini-color) 14%, transparent), transparent 70%),
-    linear-gradient(180deg, rgba(17, 25, 34, 0.92), rgba(11, 17, 24, 0.92));
-  border: 1px solid color-mix(in srgb, var(--mini-color) 25%, #202a34);
-  border-radius: 7px;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.035),
-    0 8px 18px rgba(0, 0, 0, 0.12);
-  transition: transform 170ms ease, border-color 170ms ease, box-shadow 170ms ease, background 170ms ease;
-}
-
-.mini-stat::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(120deg, transparent 18%, color-mix(in srgb, var(--mini-color) 14%, transparent), transparent 46%);
-  opacity: 0;
-  transform: translateX(-65%);
-  transition: opacity 180ms ease, transform 520ms cubic-bezier(0.2, 0, 0.2, 1);
-}
-
-.fleet-card:hover .mini-stat {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--mini-color) 42%, #202a34);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.055),
-    0 12px 24px color-mix(in srgb, var(--mini-color) 13%, rgba(0, 0, 0, 0.18));
-}
-
-.fleet-card:hover .mini-stat::before {
-  opacity: 1;
-  transform: translateX(70%);
-}
-
-.mini-stat-cpu {
-  --mini-color: var(--teal);
-}
-
-.mini-stat-memory {
-  --mini-color: var(--blue);
-}
-
-.mini-stat-disk {
-  --mini-color: var(--amber);
-}
-
-.mini-stat-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.mini-stat-head > span {
-  color: color-mix(in srgb, var(--mini-color) 62%, var(--muted));
-  line-height: 1;
-}
-
-.mini-stat strong {
-  color: #f3f7fa;
-  font-size: 19px;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.mini-stat-track {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 8px;
-  overflow: hidden;
-  background: rgba(2, 6, 12, 0.42);
-  border: 1px solid rgba(148, 163, 184, 0.12);
-  border-radius: 999px;
-}
-
-.mini-stat-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: var(--mini-progress);
-  min-width: 2px;
-  overflow: hidden;
-  background:
-    linear-gradient(90deg, color-mix(in srgb, var(--mini-color) 78%, #ffffff 4%), var(--mini-color));
-  border-radius: inherit;
-  box-shadow: 0 0 14px color-mix(in srgb, var(--mini-color) 38%, transparent);
-  transition: width 220ms cubic-bezier(0.2, 0, 0.2, 1);
-}
-
-.mini-stat-fill::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 38%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
-  animation: progress-glint 2.4s ease-in-out infinite;
 }
 
 .fleet-card-details {
@@ -4108,6 +3988,12 @@ button.vnc-health-chip:disabled {
   background: #2d171c;
 }
 
+.container-action.update-available {
+  color: #a6e5ff;
+  border-color: #5cc5fa;
+  background: #123d59;
+}
+
 .container-action.enable {
   color: #98f4d2;
   border-color: #24624c;
@@ -4202,6 +4088,72 @@ button.vnc-health-chip:disabled {
   margin-top: 4px;
 }
 
+.container-app-editor {
+  width: min(490px, calc(100% - 24px));
+  border-radius: 14px;
+  backdrop-filter: blur(32px);
+}
+
+.container-app-editor .profile-form {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.container-app-editor p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.container-app-editor p strong {
+  color: var(--text);
+}
+
+.container-app-editor .external-app-editor-actions {
+  flex-wrap: wrap;
+}
+
+.container-app-editor .primary {
+  width: auto;
+}
+
+.container-app-editor [role="alert"] {
+  color: var(--text);
+}
+
+.app-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.app-reset:disabled {
+  opacity: 0.5;
+}
+
+.app-reset:hover:enabled {
+  text-decoration: underline;
+}
+
+@media (max-width: 440px) {
+  .app-reset {
+    flex-basis: 100%;
+  }
+
+  .container-app-editor .primary,
+  .container-app-editor .command {
+    flex-grow: 1;
+  }
+}
+
 .container-app-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
@@ -4210,7 +4162,11 @@ button.vnc-health-chip:disabled {
 }
 
 .container-app-card {
+  --app-icon-size: 58px;
+  --app-icon-inset: 8px;
   position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   isolation: isolate;
   overflow: visible;
   min-width: 0;
@@ -4230,7 +4186,8 @@ button.vnc-health-chip:disabled {
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background: linear-gradient(120deg, transparent 24%, color-mix(in srgb, var(--container-accent, #8ab4ff) 20%, transparent) 42%, transparent 58%) no-repeat;
+  background-image: linear-gradient(120deg, transparent 24%, var(--container-accent, #8ab4ff) 42%, transparent 58%);
+  background-repeat: no-repeat;
   background-position: 115% 0;
   background-size: 260% 100%;
   opacity: 0;
@@ -4267,17 +4224,18 @@ button.vnc-health-chip:disabled {
 .container-app-card:hover::before,
 .container-app-card:focus-within::before,
 .container-app-card.menu-open::before {
-  opacity: 1;
+  opacity: 0.2;
   background-position: -15% 0;
 }
 
 .container-app-launch {
+  grid-area: 1 / 1;
   display: grid;
   justify-items: center;
   gap: 7px;
   width: 100%;
   min-height: 110px;
-  padding: 8px 4px;
+  padding: var(--app-icon-inset) 4px 8px;
   color: inherit;
   text-align: center;
   background: transparent;
@@ -4314,13 +4272,26 @@ button.vnc-health-chip:disabled {
   display: inline-flex;
 }
 
+/* Align the badges over the icon while keeping the two buttons independent. */
+.container-app-badges {
+  grid-area: 1 / 1;
+  place-self: start center;
+  position: relative;
+  margin-top: var(--app-icon-inset);
+  pointer-events: none;
+}
+
+.container-app-badges,
+.container-app-icon {
+  width: var(--app-icon-size);
+  height: var(--app-icon-size);
+}
+
 .container-app-icon {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 58px;
-  height: 58px;
   color: #f8fbff;
   font-size: 18px;
   font-weight: 850;
@@ -4388,29 +4359,59 @@ button.vnc-health-chip:disabled {
     0 0 18px color-mix(in srgb, var(--status-red) 44%, transparent);
 }
 
-.container-app-server-badge {
+.container-app-server-badge,
+.container-app-update {
   position: absolute;
   top: -7px;
-  left: -7px;
   z-index: 2;
   width: 24px;
   height: 24px;
-  color: var(--server-icon-color, #b8c7e6);
-  background: color-mix(in srgb, var(--surface) 86%, #000000);
-  border-color: rgba(148, 163, 184, 0.34);
+  color: color-mix(in srgb, var(--server-icon-color, #d4e2f8) 80%, white);
+  background: rgb(8 19 37 / 80%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  backdrop-filter: blur(10px) saturate(130%);
+  border: 1px solid rgb(220 238 255 / 44%);
   border-radius: 7px;
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.26);
+  box-shadow: inset 0 1px 1px #fff2, 0 2px 5px rgb(0 0 0 / 30%);
+}
+
+.container-app-server-badge {
+  left: -7px;
+}
+
+.container-app-update {
+  right: -7px;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  padding: 0;
+  color: #88dcff;
+  transition: transform 150ms ease, background 150ms ease;
+}
+
+.container-app-card:hover .container-app-update {
+  transform: translateY(-1px) scale(1.04);
+}
+
+.container-app-update:is(:hover, :focus-visible):enabled {
+  color: white;
+  background: #146290;
+}
+
+.container-app-update:disabled {
+  opacity: 1;
+  cursor: default;
 }
 
 .container-app-menu-button {
   position: absolute;
   top: 9px;
-  right: 9px;
+  right: min(9px, calc(50% - 69px));
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   color: #dbe6ef;
   background: rgba(12, 17, 23, 0.62);
@@ -5025,7 +5026,6 @@ button.vnc-health-chip:disabled {
 :root[data-theme='minimal'] .metric-tile .metric-value,
 :root[data-theme='minimal'] .gauge-center,
 :root[data-theme='minimal'] .gauge-center strong,
-:root[data-theme='minimal'] .mini-stat strong,
 :root[data-theme='minimal'] .detail-value,
 :root[data-theme='minimal'] .container-logs-heading h4,
 :root[data-theme='minimal'] .nethogs-modal-heading h3,
@@ -5225,14 +5225,6 @@ button.vnc-health-chip:disabled {
 
 :root[data-theme='minimal'] .gauge-fill {
   filter: drop-shadow(0 2px 6px color-mix(in srgb, var(--metric-color, var(--gauge-color)) 32%, transparent));
-}
-
-:root[data-theme='minimal'] .mini-stat {
-  color: #667085;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--mini-color) 16%, transparent), transparent 70%),
-    rgba(247, 250, 253, 0.66);
-  border-color: rgba(130, 142, 160, 0.2);
 }
 
 :root[data-theme='minimal'] .detail-stat {
@@ -6348,29 +6340,6 @@ button.vnc-health-chip:disabled {
   border-color: var(--line-soft);
 }
 
-.mini-stat {
-  --mini-color: var(--teal);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--mini-color) 16%, transparent), transparent 70%),
-    #0d141c;
-  border-color: color-mix(in srgb, var(--mini-color) 24%, rgba(148, 163, 184, 0.13));
-}
-
-:root:is(
-  [data-theme='dracula'],
-  [data-theme='catppuccin'],
-  [data-theme='solarized'],
-  [data-theme='nord'],
-  [data-theme='gruvbox'],
-  [data-theme='tokyo-night'],
-  [data-theme='one-dark']
-) .mini-stat {
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--mini-color) 15%, transparent), transparent 70%),
-    color-mix(in srgb, var(--surface) 72%, #000000);
-  border-color: color-mix(in srgb, var(--mini-color) 22%, var(--line-soft));
-}
-
 :root:is(
   [data-theme='dracula'],
   [data-theme='catppuccin'],
@@ -6667,7 +6636,7 @@ button.vnc-health-chip:disabled {
   box-shadow: var(--card-shadow);
 }
 
-:root[data-theme] :is(.server-row, .fleet-row, .process-row, .container-row, .service-entry, .service-row, .file-row, .detail-stat, .mini-stat, .compose-meta span, .temperature-summary span) {
+:root[data-theme] :is(.server-row, .fleet-row, .process-row, .container-row, .service-entry, .service-row, .file-row, .detail-stat, .compose-meta span, .temperature-summary span) {
   color: var(--text);
   background: var(--theme-panel-flat);
   border-color: var(--line-soft);
@@ -6853,7 +6822,7 @@ button.vnc-health-chip:disabled {
   border-color: color-mix(in srgb, var(--purple) 34%, var(--line));
 }
 
-:root[data-theme] :is(.container-name-link, .temperature-row.selected .temperature-choice, .metric-value, .gauge-center strong, .mini-stat strong, .detail-value) {
+:root[data-theme] :is(.container-name-link, .temperature-row.selected .temperature-choice, .metric-value, .gauge-center strong, .detail-value) {
   color: var(--text);
 }
 
@@ -6873,7 +6842,7 @@ button.vnc-health-chip:disabled {
   color: var(--compact-network-color);
 }
 
-:root[data-theme] .fleet-card {
+:root[data-theme]:where(:not([data-theme='vitreus'])) .fleet-card {
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--surface) 82%, #000000), color-mix(in srgb, var(--surface) 68%, #000000)) !important;
   border-color: color-mix(in srgb, var(--line) 82%, transparent) !important;
@@ -6882,7 +6851,7 @@ button.vnc-health-chip:disabled {
     inset 0 1px 0 color-mix(in srgb, var(--text) 4%, transparent) !important;
 }
 
-:root[data-theme] .fleet-card:hover {
+:root[data-theme]:where(:not([data-theme='vitreus'])) .fleet-card:hover {
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 82%, #000000), color-mix(in srgb, var(--surface) 72%, #000000)) !important;
   border-color: color-mix(in srgb, var(--line) 92%, transparent) !important;
@@ -7561,7 +7530,6 @@ button.vnc-health-chip:disabled {
   .fleet-row:hover,
   .fleet-card:hover,
   .fleet-card:hover .metric-tile,
-  .fleet-card:hover .mini-stat,
   .fleet-card:hover .server-icon-badge,
   .server-row:hover .server-icon-badge,
   .compact-metric-button:hover,
@@ -7574,6 +7542,7 @@ button.vnc-health-chip:disabled {
   .container-app-card:focus-within,
   .container-app-card.menu-open,
   .container-app-card:hover .server-icon-badge,
+  .container-app-card:hover .container-app-update,
   .container-app-card:hover .container-app-icon,
   .container-app-card:focus-within .container-app-icon,
   .container-app-menu button:hover:not(:disabled) {

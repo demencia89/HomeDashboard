@@ -1,8 +1,9 @@
 import { defaultOverviewSectionOrder } from '../constants';
 import { normalizeExternalApps } from '../../../src/types/external-apps';
+import { isAppTheme } from '../../../src/types/preferences';
 import type { AppPreferences, AppTheme, ContainerPreferences, OverviewSectionId, OverviewSectionPreferences, RefreshRate } from '../types';
 
-const APP_THEMES: AppTheme[] = ['neo', 'minimal', 'solarized', 'nord', 'gruvbox', 'tokyo-night', 'one-dark', 'dracula', 'catppuccin'];
+export { APP_THEMES as APP_THEMES_ORDER } from '../../../src/types/preferences';
 
 export const APP_THEME_LABELS: Record<AppTheme, string> = {
   neo: 'Neo',
@@ -14,9 +15,8 @@ export const APP_THEME_LABELS: Record<AppTheme, string> = {
   'one-dark': 'One Dark',
   dracula: 'Dracula',
   catppuccin: 'Catppuccin',
+  vitreus: 'Vitreus',
 };
-
-export const APP_THEMES_ORDER: AppTheme[] = APP_THEMES;
 
 export function defaultAppPreferences(): AppPreferences {
   return {
@@ -38,6 +38,7 @@ export function defaultAppPreferences(): AppPreferences {
 export function defaultContainerPreferences(): ContainerPreferences {
   return {
     externalApps: {},
+    nameOverrides: {},
     urlOverrides: {},
     iconOverrides: {},
     viewMode: 'table',
@@ -152,6 +153,7 @@ export function normalizeAppPreferences(value: unknown): AppPreferences {
     defaultTemperatureReadingByServer: normalizeStringRecord(source.defaultTemperatureReadingByServer),
     containers: {
       externalApps: normalizeExternalApps(containers.externalApps),
+      nameOverrides: normalizeStringRecord(containers.nameOverrides),
       urlOverrides: normalizeStringRecord(containers.urlOverrides),
       iconOverrides: normalizeStringRecord(containers.iconOverrides),
       viewMode: containers.viewMode === 'apps' ? 'apps' : 'table',
@@ -255,10 +257,6 @@ function uniqueSectionIds(sectionIds: OverviewSectionId[]): OverviewSectionId[] 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isAppTheme(value: unknown): value is AppTheme {
-  return APP_THEMES.includes(value as AppTheme);
 }
 
 function isOverviewSectionId(value: unknown): value is OverviewSectionId {

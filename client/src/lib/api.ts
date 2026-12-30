@@ -89,6 +89,8 @@ export interface ContainerImageResult {
   status: 'available' | 'current' | 'updated';
   image: string;
   imageId: string;
+  pinnedImage?: string;
+  runningImage?: string;
 }
 
 function imageUpdateUrl(serverId: string, containerId: string) {
@@ -101,11 +103,11 @@ async function imageResult(response: Response): Promise<ContainerImageResult> {
   return result;
 }
 
-export async function updateContainerImage(serverId: string, containerId: string, expectedImage?: string, requestId?: string) {
+export async function updateContainerImage(serverId: string, containerId: string, expectedImage?: string, requestId?: string, pin?: { from: string; to: string }) {
   return imageResult(await fetch(imageUpdateUrl(serverId, containerId), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ expectedImage, requestId }),
+    body: JSON.stringify({ expectedImage, requestId, pin }),
   }));
 }
 
@@ -282,6 +284,7 @@ function normalizeVncStatusResponse(body: VncStatusResponse | { message?: string
 
 function normalizeVncServiceCandidate(service: VncServiceCandidate): VncServiceCandidate {
   return {
+    browserSocket: typeof service.browserSocket === 'string' ? service.browserSocket : undefined,
     name: typeof service.name === 'string' ? service.name : '',
     scope: service.scope === 'user' ? 'user' : 'system',
     loadState: typeof service.loadState === 'string' ? service.loadState : 'unknown',
@@ -342,6 +345,7 @@ function normalizeAppWallpaperInfo(body: AppWallpaperInfo | { message?: string }
 
   return {
     exists: responseBody?.exists === true && Boolean(url),
+    animated: responseBody?.animated === true,
     url,
     updatedAt,
   };

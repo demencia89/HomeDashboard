@@ -15,6 +15,7 @@ export interface VncServiceCandidate {
   subState: string;
   unitFileState: string;
   description: string;
+  browserSocket?: string;
 }
 
 export interface VncListener {
@@ -113,6 +114,13 @@ if [ -S "/run/user/$(id -u)/bus" ] && [ -n "$systemctl_bin" ]; then
     } | grep -Ei "$service_pattern" | awk 'NF && !seen[$1]++'
   )"
   if [ -n "$user_units" ]; then
+    uid="$(id -u)"
+    for unit in $user_units; do
+      dir="/run/user/$uid/homedashboard-vnc-$unit"
+      if [ ! -L "$dir" ] && [ ! -L "$dir/rfb.sock" ] && [ -S "$dir/rfb.sock" ]; then
+        printf 'USER_SOCKET\\t%s\\t%s\\n' "$uid" "$unit"
+      fi
+    done
     printf '%s\\n' "$user_units" | xargs "$systemctl_bin" --user show --no-pager -p Id -p LoadState -p ActiveState -p SubState -p UnitFileState -p Description 2>/dev/null | awk -F= '
       function reset() { id = ""; load = ""; active = ""; substate = ""; unitfile = ""; description = "" }
       function emit() {
@@ -245,9 +253,17 @@ export function parseVncStatus(raw: string): Pick<VncStatusResult, 'services' | 
   const services: VncServiceCandidate[] = [];
   const graphicalServices: VncServiceCandidate[] = [];
   const listeners: VncListener[] = [];
+  const browserSockets = new Map<string, string>();
 
   for (const line of raw.split('\n')) {
     const parts = line.split('\t');
+
+    if (parts[0] === 'USER_SOCKET') {
+      const [, uid, unit] = parts;
+      if (/^\d+$/.test(uid) && isVncServiceName(unit) && unit.endsWith('.service')) {
+        browserSockets.set(unit, `/run/user/${uid}/homedashboard-vnc-${unit}/rfb.sock`);
+      }
+    }
 
     if (parts[0] === 'SERVICE') {
       const hasScope = parts[1] === 'system' || parts[1] === 'user';
@@ -301,6 +317,11 @@ export function parseVncStatus(raw: string): Pick<VncStatusResult, 'services' | 
     }
   }
 
+  for (const service of services) {
+    if (service.scope === 'user' && browserSockets.has(service.name)) {
+      service.browserSocket = browserSockets.get(service.name);
+    }
+  }
   services.sort((a, b) => serviceSortRank(a) - serviceSortRank(b) || a.name.localeCompare(b.name));
   graphicalServices.sort((a, b) => serviceSortRank(a) - serviceSortRank(b) || a.name.localeCompare(b.name));
   listeners.sort((a, b) => a.port - b.port || a.host.localeCompare(b.host));

@@ -10,6 +10,8 @@ const CPU_SAMPLE_INTERVAL_MS = 250;
 const REMOTE_TELEMETRY_TIMEOUT_MS = 15_000;
 
 export interface SystemMetrics {
+  sampledAt?: string;
+  sensorReadings?: TemperatureReading[];
   online: boolean;
   canWake?: boolean;
   cpuUsage: number;
@@ -58,11 +60,14 @@ export interface ContainerMetric {
   id: string;
   name: string;
   image: string;
+  imageUpdateAvailable?: boolean;
   status: string;
   state: 'running' | 'exited' | 'paused' | 'restarting' | 'created' | 'unknown';
   ports: string;
   composeProject?: string;
   composeService?: string;
+  composeReplica?: number;
+  composeOneOff?: boolean;
   composeWorkingDir?: string;
   composeConfigFiles?: string[];
 }
@@ -127,7 +132,7 @@ if command -v docker >/dev/null 2>&1; then
   if [ -n "$docker_bin" ]; then
     $docker_bin ps -a --no-trunc --format '{{.ID}}	{{.Names}}	{{.Image}}	{{.Status}}	{{.Ports}}' 2>/dev/null | while IFS='	' read -r id name image status ports; do
       inspect_ports="$($docker_bin inspect --format '{{range $private, $bindings := .HostConfig.PortBindings}}{{range $bindings}}{{if .HostPort}}{{if .HostIp}}{{.HostIp}}{{else}}0.0.0.0{{end}}:{{.HostPort}}->{{$private}}, {{end}}{{end}}{{end}}' "$id" 2>/dev/null || true)"
-      compose_labels="$($docker_bin inspect --format '{{with .Config.Labels}}{{index . "com.docker.compose.project"}}{{end}}	{{with .Config.Labels}}{{index . "com.docker.compose.service"}}{{end}}	{{with .Config.Labels}}{{index . "com.docker.compose.project.working_dir"}}{{end}}	{{with .Config.Labels}}{{index . "com.docker.compose.project.config_files"}}{{end}}' "$id" 2>/dev/null || true)"
+      compose_labels="$($docker_bin inspect --format '{{with .Config.Labels}}{{index . "com.docker.compose.project"}}{{end}}	{{with .Config.Labels}}{{index . "com.docker.compose.service"}}{{end}}	{{with .Config.Labels}}{{index . "com.docker.compose.project.working_dir"}}{{end}}	{{with .Config.Labels}}{{index . "com.docker.compose.project.config_files"}}{{end}}	{{with .Config.Labels}}{{index . "com.docker.compose.container-number"}}{{end}}	{{with .Config.Labels}}{{index . "com.docker.compose.oneoff"}}{{end}}' "$id" 2>/dev/null || true)"
       [ -n "$ports" ] || ports="\${inspect_ports%, }"
       printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$id" "$name" "$image" "$status" "$ports" "$compose_labels"
     done
@@ -996,7 +1001,7 @@ function parseContainers(containerOutput: string): ContainerMetric[] {
     .filter(Boolean)
     .filter((line) => !line.startsWith('HOMEDASHBOARD_DOCKER_ERROR\t'))
     .flatMap((line) => {
-      const [id, name, image, status, ports = '', composeProjectRaw, composeServiceRaw, composeWorkingDirRaw, composeConfigFilesRaw] = line.split('\t');
+      const [id, name, image, status, ports = '', composeProjectRaw, composeServiceRaw, composeWorkingDirRaw, composeConfigFilesRaw, replica, oneOff] = line.split('\t');
 
       if (!id || !name || !image || !status) {
         return [];
@@ -1014,6 +1019,8 @@ function parseContainers(containerOutput: string): ContainerMetric[] {
           state: parseContainerState(status),
           composeProject: normalizeDockerLabel(composeProjectRaw),
           composeService: normalizeDockerLabel(composeServiceRaw),
+          ...(Number.isSafeInteger(Number(replica)) && Number(replica) > 0 ? { composeReplica: Number(replica) } : {}),
+          ...(oneOff?.trim().toLowerCase() === 'true' ? { composeOneOff: true } : {}),
           composeWorkingDir: normalizeDockerLabel(composeWorkingDirRaw),
           ...(composeConfigFiles.length ? { composeConfigFiles } : {}),
         },

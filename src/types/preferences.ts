@@ -1,6 +1,7 @@
 import { normalizeExternalApps, type ExternalApp } from './external-apps.js';
 
-export type AppTheme = 'neo' | 'minimal' | 'dracula' | 'catppuccin' | 'solarized' | 'nord' | 'gruvbox' | 'tokyo-night' | 'one-dark';
+export const APP_THEMES = ['neo', 'minimal', 'solarized', 'nord', 'gruvbox', 'tokyo-night', 'one-dark', 'dracula', 'catppuccin', 'vitreus'] as const;
+export type AppTheme = (typeof APP_THEMES)[number];
 export type RefreshRate = 0 | 5000 | 10000 | 30000 | 60000;
 export type FleetMetricMode = 'bars' | 'gauges';
 export type OverviewSectionId = 'filesystems' | 'processes';
@@ -13,6 +14,7 @@ export interface OverviewSectionPreferences {
 
 export interface ContainerPreferences {
   externalApps: Record<string, ExternalApp>;
+  nameOverrides: Record<string, string>;
   urlOverrides: Record<string, string>;
   iconOverrides: Record<string, string>;
   viewMode: ContainerViewMode;
@@ -35,7 +37,6 @@ export interface AppPreferences {
   containers: ContainerPreferences;
 }
 
-const APP_THEMES: AppTheme[] = ['neo', 'minimal', 'solarized', 'nord', 'gruvbox', 'tokyo-night', 'one-dark', 'dracula', 'catppuccin'];
 const DEFAULT_OVERVIEW_SECTION_ORDER: OverviewSectionId[] = ['filesystems', 'processes'];
 
 export function defaultAppPreferences(): AppPreferences {
@@ -53,6 +54,7 @@ export function defaultAppPreferences(): AppPreferences {
     defaultTemperatureReadingByServer: {},
     containers: {
       externalApps: {},
+      nameOverrides: {},
       urlOverrides: {},
       iconOverrides: {},
       viewMode: 'table',
@@ -80,6 +82,7 @@ export function normalizeAppPreferences(value: unknown): AppPreferences {
     defaultTemperatureReadingByServer: normalizeStringRecord(source.defaultTemperatureReadingByServer),
     containers: {
       externalApps: normalizeExternalApps(containers.externalApps),
+      nameOverrides: normalizeStringRecord(containers.nameOverrides),
       urlOverrides: normalizeStringRecord(containers.urlOverrides),
       iconOverrides: normalizeStringRecord(containers.iconOverrides),
       viewMode: containers.viewMode === 'apps' ? 'apps' : 'table',
@@ -197,7 +200,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isAppTheme(value: unknown): value is AppTheme {
+export function isAppTheme(value: unknown): value is AppTheme {
   return APP_THEMES.includes(value as AppTheme);
 }
 

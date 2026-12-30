@@ -6,6 +6,7 @@ import { findDiskByMount, isUserMountedDisk } from '../lib/disks';
 import { formatFilesystemSize, formatProcessMemory } from '../lib/format';
 import { moveSectionId, normalizeOverviewSectionPreferences, updateServerSectionPreferences } from '../lib/overviewSections';
 import { removeRecordKey } from '../lib/records';
+import { formatUptime } from './FleetOverview';
 import { MetricTile } from './MetricTile';
 import { OverviewSection } from './OverviewSection';
 
@@ -30,6 +31,7 @@ export function Overview({
   onDefaultDiskMountByServerChange: (value: Record<string, string>) => void;
   onSectionPreferencesByServerChange: (value: Record<string, OverviewSectionPreferences>) => void;
 }) {
+  const [processError, setProcessError] = useState('');
   const [processSort, setProcessSort] = useState<'cpu' | 'memory'>('cpu');
   const userMountsOnly = server ? userMountsOnlyByServer[server.id] === true : false;
   const memoryPercentage = metrics && metrics.memory.total > 0 ? Math.round((metrics.memory.used / metrics.memory.total) * 100) : 0;
@@ -113,6 +115,10 @@ export function Overview({
     return <div className="empty-state">No server selected.</div>;
   }
 
+  if (server.monitorOnly && !metrics?.online) {
+    return <div className="empty-state">{metrics?.error ?? 'Waiting for a device sample…'}</div>;
+  }
+
   const renderOverviewSection = (sectionId: OverviewSectionId, index: number) => {
     const canMoveUp = index > 0;
     const canMoveDown = index < visibleSectionIds.length - 1;
@@ -185,6 +191,7 @@ export function Overview({
           canMoveUp={canMoveUp}
           canMoveDown={canMoveDown}
         >
+          {processError && <p role="alert">{processError}</p>}
           {topProcesses.length ? (
             <div className="process-table">
               <div className="process-row header"><span>PID</span><span>Command</span><span>CPU</span><span>Memory</span></div>
@@ -198,7 +205,11 @@ export function Overview({
                     <button
                       className="process-kill"
                       title={`Kill ${process.command}`}
-                      onClick={() => void confirmAndKillProcess(process, onKillProcess)}
+                      onClick={() => {
+                        setProcessError('');
+                        void confirmAndKillProcess(process, onKillProcess).catch(error =>
+                          setProcessError(`PID ${process.pid} · ${error instanceof Error ? error.message : 'Unable to stop process.'}`));
+                      }}
                     >
                       <XCircle size={15} />
                     </button>
@@ -218,24 +229,38 @@ export function Overview({
 
   return (
     <div className="overview">
-      <div className="metric-grid">
-        <MetricTile label="CPU Load" value={`${Math.round(metrics?.cpuUsage ?? 0)}%`} progress={metrics?.cpuUsage ?? 0} accent="teal" />
-        <MetricTile label="Memory Used" value={`${memoryPercentage}%`} detail={`${metrics?.memory.used ?? 0} / ${metrics?.memory.total ?? 0} MB`} progress={memoryPercentage} accent="blue" />
-        <MetricTile label="Disk Usage" value={`${diskPercentage}%`} detail={diskDetail} progress={diskPercentage} accent="amber" />
+      <div className="metric-grid" key={server.id}>
+        <MetricTile sample={metrics} label="CPU Load" value={`${Math.round(metrics?.cpuUsage ?? 0)}%`} progress={metrics?.cpuUsage ?? 0} accent="teal" />
+        <MetricTile sample={metrics} label="Memory Used" value={`${memoryPercentage}%`} detail={`${metrics?.memory.used ?? 0} / ${metrics?.memory.total ?? 0} MB`} progress={memoryPercentage} accent="blue" />
+        <MetricTile key={primaryDisk?.mount} sample={primaryDisk ? metrics : undefined} label="Disk Usage" value={`${diskPercentage}%`} detail={diskDetail} progress={diskPercentage} accent="amber" />
       </div>
-      {hiddenSectionIds.length > 0 && (
-        <div className="overview-layout-toolbar">
-          <span>Hidden sections</span>
-          {hiddenSectionIds.map((sectionId) => (
-            <button type="button" className="command compact-command" key={sectionId} onClick={() => showOverviewSection(sectionId)}>
-              <Eye size={14} /> {overviewSectionLabels[sectionId]}
-            </button>
+      {server.monitorOnly && metrics ? (
+        <dl className="device-readings">
+          <div><dt>Uptime</dt><dd>{formatUptime(metrics.uptimeSeconds)}</dd></div>
+          {metrics.battery && <div><dt>Battery</dt><dd>{metrics.battery.percentage}% · {metrics.battery.status}</dd></div>}
+          {primaryDisk && <div><dt>Storage available</dt><dd>{formatFilesystemSize(primaryDisk.available)}</dd></div>}
+          {metrics.sensorReadings?.map(sensor => (
+            <div key={sensor.label}><dt>{sensor.label} temperature</dt><dd>{sensor.celsius.toFixed(1)} °C</dd></div>
           ))}
-        </div>
+          {metrics.sampledAt && <div><dt>Last sample</dt><dd>{new Date(metrics.sampledAt).toLocaleTimeString()}</dd></div>}
+        </dl>
+      ) : (
+        <>
+          {hiddenSectionIds.length > 0 && (
+            <div className="overview-layout-toolbar">
+              <span>Hidden sections</span>
+              {hiddenSectionIds.map((sectionId) => (
+                <button type="button" className="command compact-command" key={sectionId} onClick={() => showOverviewSection(sectionId)}>
+                  <Eye size={14} /> {overviewSectionLabels[sectionId]}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="overview-sections">
+            {visibleSectionIds.map(renderOverviewSection)}
+          </div>
+        </>
       )}
-      <div className="overview-sections">
-        {visibleSectionIds.map(renderOverviewSection)}
-      </div>
     </div>
   );
 }

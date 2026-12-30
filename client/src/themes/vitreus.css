@@ -1,0 +1,1118 @@
+@import '@fontsource-variable/space-grotesk';
+
+:root[data-theme='vitreus'] {
+  color-scheme: dark;
+  font-family: 'Space Grotesk Variable', system-ui, sans-serif;
+  --bg: #091329;
+  --surface: #16203b;
+  --surface-2: #23304a;
+  --surface-3: #354569;
+  --text: #f5fbff;
+  --muted: #c7d6e7;
+  --teal: var(--glass-accent, var(--vitreus-accent, #79f2da));
+  --blue: #94dbff;
+  --purple: #c8b6ff;
+  --amber: #ffd796;
+  --green: #8af5bc;
+  --red: #ffa4b5;
+  --status-green: var(--green);
+  --status-yellow: var(--amber);
+  --status-red: var(--red);
+  --line: rgb(235 249 255 / 19%);
+  --line-soft: rgb(235 249 255 / 10%);
+  --glass: radial-gradient(ellipse at top left, #d8f4ff20, transparent 48%),
+    radial-gradient(ellipse at bottom right, #b0dfff19, transparent 54%), rgb(8 16 35 / calc(.94 - var(--glass-light, .86) * .54));
+  --rim: rgb(236 252 255 / 48%);
+  --frost: blur(calc(26px - var(--glass-light, .86) * 17px)) saturate(132%);
+  --glint: inset 0 1px 1px #fff6, inset 1px 0 1px #fff2, inset 0 -1px 1px #fff3, inset 0 0 16px #e0f7ff1c;
+  --glass-shadow: var(--glint), 0 8px 22px #02081938, 0 2px 5px #02081921;
+  --card-shadow: none;
+  --theme-panel: rgb(225 243 255 / 8%);
+  --theme-panel-flat: transparent;
+  --theme-panel-hover: rgb(225 243 255 / 12%);
+  --theme-input: rgb(8 17 37 / 42%);
+  --theme-control: rgb(225 243 255 / 10%);
+  --theme-control-hover: rgb(225 243 255 / 18%);
+  --theme-active-bg: color-mix(in srgb, var(--teal) 17%, transparent);
+  --theme-active-line: color-mix(in srgb, var(--teal) 30%, transparent);
+  --theme-server-card: transparent;
+  --theme-server-card-line: transparent;
+  --theme-server-card-shadow: none;
+  --theme-server-card-hover: var(--theme-control);
+  --theme-server-card-hover-line: var(--line-soft);
+  --theme-server-card-active: var(--theme-active-bg);
+  --theme-server-card-active-line: var(--theme-active-line);
+  --theme-server-card-active-shadow: inset 0 1px 1px #ffffff17;
+  --theme-gauge-track: rgb(223 244 255 / 17%);
+  --theme-primary-control: linear-gradient(140deg, var(--teal), var(--blue));
+  --theme-primary-control-hover: linear-gradient(140deg, #bcfff3, var(--blue));
+  --theme-primary-control-shadow: inset 0 1px 1px #fffa, 0 3px 14px #63e6df26;
+  --focus-ring: 0 0 0 3px var(--teal);
+  accent-color: var(--teal);
+
+  & .app-shell {
+    --gap: 16px;
+    grid-template-rows: auto 1fr;
+    align-items: start;
+    gap: var(--gap);
+    padding: 12px var(--gap) var(--gap);
+  }
+
+  & .app-shell.sidebar-collapsed {
+    column-gap: 0;
+  }
+
+  & .vitreus-wallpaper {
+    position: fixed;
+    z-index: -2;
+    inset: 0;
+    background: var(--bg);
+    pointer-events: none;
+  }
+
+  & .vitreus-wallpaper :is(img, canvas) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  & .vitreus-wallpaper img {
+    scale: 1.025;
+    object-fit: cover;
+    opacity: 0.86;
+  }
+
+  & .vitreus-wallpaper img.custom {
+    opacity: 0.68;
+  }
+
+  & .app-shell::before,
+  & .brand-mark::after,
+  & .fleet-header::after,
+  & .panel-toolbar::after {
+    content: none;
+  }
+
+  /* Frost the outside of each panel once. Inner controls share its backdrop. */
+  & :is(.vitreus-bar, .app-shell .sidebar, .server-topbar, .fleet-header, .fleet-list, .fleet-card, .profile-panel,
+         .container-app-card, .all-containers-panel .container-table, .all-containers-panel .container-logs-panel,
+         .fleet-workspace .container-message, .fleet-workspace .empty-state,
+         .nethogs-modal, .temperature-modal, .compose-modal, .service-help-modal) {
+    color: var(--text);
+    background: var(--glass);
+    backdrop-filter: var(--frost);
+    border: 1px solid var(--rim);
+    border-radius: 24px;
+    box-shadow: var(--glass-shadow);
+  }
+
+  & :is(.fleet-card, .container-app-card):is(:hover, :focus-within, .drag-over, .menu-open) {
+    background: var(--glass);
+    border-color: var(--teal);
+    box-shadow: var(--glint), 0 6px 20px #03091647, 0 0 0 1px var(--theme-active-line);
+  }
+
+  /* The shader supplies the glass and edge lighting behind the live DOM. */
+  & .app-shell [data-lens]:not(.main-panel),
+  & .app-shell .workspace .main-panel[data-lens]::before {
+    backdrop-filter: none;
+    background: transparent;
+    border-color: #eefbff30;
+    box-shadow: 0 12px 30px #02081d38, 0 2px 6px #02081d33;
+  }
+
+  & .app-shell [data-lens]:is(.fleet-card, .container-app-card):is(:hover, :focus-within) {
+    border-color: color-mix(in srgb, var(--teal) 62%, transparent);
+    box-shadow: 0 16px 32px #02081d52, 0 0 20px var(--theme-active-bg);
+  }
+
+  @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+    --glass: var(--surface);
+    --frost: none;
+    --glint: inset 0 1px 1px var(--line);
+  }
+
+  @supports not (backdrop-filter: blur(1px)) {
+    --glass: rgb(16 27 50 / 93%);
+  }
+
+  & :is(.sidebar-collapse-tab, .sidebar-restore-tab) {
+    display: none;
+  }
+
+  /* The floating switcher stays available when the sidebar is closed. */
+  & .vitreus-bar {
+    --lens-depth: 1.52;
+    position: relative;
+    z-index: 24;
+    grid-column: 1 / -1;
+    justify-self: center;
+    display: flex;
+    align-items: center;
+    width: min(100%, 700px);
+    min-width: 0;
+    padding: 7px 16px 7px 10px;
+    flex-wrap: wrap;
+    gap: 0 4px;
+    border-radius: 21px;
+  }
+
+  & .vitreus-bar button {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    color: var(--muted);
+    background: transparent;
+    border: none;
+    border-radius: 12px;
+    transition: background 160ms, color 160ms;
+  }
+
+  & .vitreus-bar .wallpaper-upload-fab {
+    position: static;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+
+  & .vitreus-bar button:is(:hover, :focus-visible, [aria-current]) {
+    color: var(--teal);
+    background: var(--theme-control);
+  }
+
+  & .vitreus-bar svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  & .vitreus-switcher {
+    display: flex;
+    overflow-x: auto;
+    max-width: 38%;
+    scrollbar-width: thin;
+  }
+
+  & .vitreus-switcher button {
+    width: 24px;
+    transition: width 220ms ease;
+  }
+
+  & .vitreus-switcher button[data-online='false']:not([aria-current]) {
+    color: var(--red);
+  }
+
+  & .vitreus-switcher button::before {
+    content: '';
+    width: 9px;
+    height: 14px;
+    border-radius: 10px;
+    background: currentColor;
+    transition: width 220ms ease, height 220ms ease;
+  }
+
+  & .vitreus-switcher button[aria-current] {
+    width: 40px;
+    background: transparent;
+  }
+
+  & .vitreus-switcher button[aria-current]::before {
+    width: 28px;
+    height: 9px;
+    box-shadow: 0 0 10px var(--theme-active-line);
+  }
+
+  & .vitreus-bar .glass-summary {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    gap: 7px;
+    padding-inline: 6px;
+    color: var(--text);
+  }
+
+  & .glass-summary svg { color: var(--teal); flex: none; }
+
+  & .vitreus-bar strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 15px;
+  }
+
+  & .vitreus-bar time {
+    display: flex;
+    align-items: baseline;
+    margin-left: 10px;
+    font-weight: 700;
+    font-size: 36px;
+    letter-spacing: -0.07em;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  & .vitreus-bar time span {
+    color: var(--teal);
+    font-size: 0.78em;
+  }
+
+  & .vitreus-bar time small {
+    align-self: center;
+    margin-left: 7px;
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    line-height: 1.12;
+    text-transform: uppercase;
+    text-align: center;
+  }
+
+  & .sidebar {
+    position: sticky;
+    top: var(--gap);
+    max-height: calc(100dvh - 2 * var(--gap));
+    gap: 10px;
+    padding: 16px;
+  }
+
+  & .brand-mark {
+    color: var(--teal);
+    border-radius: 14px;
+    background: var(--theme-active-bg);
+    box-shadow: inset 0 1px 2px #fff3;
+  }
+
+  & .brand strong {
+    font-size: 18px;
+    letter-spacing: -0.035em;
+  }
+
+  & .brand-identity > div span,
+  & :is(.server-row, .fleet-row, .fleet-card-top) small {
+    font-size: 12px;
+  }
+
+  & .server-list-header {
+    margin-top: 4px;
+    letter-spacing: 0.1em;
+    font-size: 11px;
+  }
+
+  & .server-list-header strong {
+    background: var(--theme-control);
+  }
+
+  & .server-list {
+    gap: 2px;
+    scrollbar-width: thin;
+  }
+
+  & :is(.server-row, .fleet-row) {
+    border-radius: 16px;
+    min-height: 54px;
+    padding: 8px 10px;
+    font-size: 14px;
+  }
+
+  & :is(.server-row, .fleet-row).active strong,
+  & .theme-picker svg,
+  & .fleet-uptime {
+    color: var(--teal);
+  }
+
+  & .app-shell :is(.server-dot, .status-orb):is(.online, .offline, .warning, .unknown) {
+    background: currentColor;
+    box-shadow: 0 0 10px color-mix(in srgb, currentColor 52%, transparent);
+    animation: none;
+  }
+
+  & :is(.server-icon-badge, .container-app-update) {
+    border-radius: 13px;
+    &:not(.container-app-server-badge, .container-app-update) {
+      background: color-mix(in srgb, var(--server-icon-color, var(--blue)) 16%, transparent);
+      box-shadow: inset 0 1px 1px #fff2;
+    }
+  }
+
+  & .workspace {
+    padding: 0;
+    min-height: 0;
+  }
+
+  & .workspace .main-panel {
+    --lens-depth: .72;
+    background: transparent;
+    border: 0;
+    overflow: visible;
+    min-width: 0;
+    min-height: 0;
+    border-radius: 24px;
+  }
+
+  /* Keep fixed dialogs outside the containing block created by backdrop-filter. */
+  & .workspace:not(.fleet-workspace) .main-panel::before {
+    z-index: -1;
+    opacity: 1;
+    border-radius: inherit;
+    background: var(--glass);
+    backdrop-filter: var(--frost);
+    border: 1px solid var(--rim);
+    box-shadow: var(--glass-shadow);
+  }
+
+  & .fleet-workspace .main-panel::before {
+    content: none;
+  }
+
+  & :is(.fleet-overview, .all-containers-panel) {
+    gap: var(--gap);
+    min-height: 0;
+    padding: 0;
+  }
+
+  & .fleet-header {
+    padding: 14px 20px;
+  }
+
+  & .fleet-header h2 {
+    font-size: 24px;
+    letter-spacing: -0.045em;
+    line-height: 1.1;
+  }
+
+  & .fleet-header span {
+    font-size: 13px;
+  }
+
+  & .fleet-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr));
+    gap: var(--gap);
+  }
+
+  & .fleet-card {
+    --lens-depth: 1.15;
+    gap: 14px;
+    padding: 18px;
+  }
+
+  & .fleet-card-top strong {
+    letter-spacing: -0.025em;
+    font-size: 18px;
+  }
+
+  & .fleet-card-details.compact {
+    grid-template-columns: 0.75fr 1fr 1.2fr;
+    gap: 1px;
+    border: none;
+    background: rgb(5 13 32 / 18%);
+    border-radius: 15px;
+    padding: 3px;
+  }
+
+  & .fleet-card-details .compact-metric {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px;
+    padding-inline: 4px;
+  }
+
+  & .metric-tile .glass-trend {
+    position: absolute;
+    pointer-events: none;
+    color: var(--metric-color);
+    width: 46%;
+    height: 12%;
+    inset: 63% auto auto 27%;
+    overflow: visible;
+    opacity: 0;
+    transition: opacity 180ms;
+  }
+  & .metric-tile:hover .glass-trend { opacity: .85; }
+
+  & .metric-tile {
+    background: var(--theme-panel);
+    border-color: transparent;
+    border-radius: 16px;
+    box-shadow: none;
+  }
+
+  & .fleet-card-gauges .metric-tile {
+    min-height: 0;
+    background: transparent;
+    padding: 3px;
+  }
+
+  & .fleet-card-gauges .gauge-arc.large {
+    width: min(100%, 100px);
+    height: 72px;
+  }
+
+  & .gauge-fill {
+    opacity: min(1, var(--gauge-progress));
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--metric-color) 40%, transparent));
+  }
+
+  /* The full ring uses the same SVG progress and track as the default half gauge. */
+  @supports (d: path("M 0 0")) {
+    & .gauge-arc.large {
+      width: min(100%, 148px);
+      height: auto;
+      aspect-ratio: 1;
+    }
+
+    & .fleet-card-gauges .gauge-arc.large {
+      width: min(100%, 84px);
+      height: auto;
+    }
+
+    & .gauge-arc.large::after {
+      content: '';
+      position: absolute;
+      inset: 12%;
+      z-index: -1;
+      border-radius: 50%;
+      background: linear-gradient(170deg, color-mix(in srgb, var(--metric-color) 32%, transparent), transparent 115%);
+      mask-image: linear-gradient(to top, black calc(1% * var(--gauge-progress) - 6%), transparent calc(1% * var(--gauge-progress) + 6%));
+
+    }
+
+    & .gauge-arc.large { isolation: isolate; }
+
+    & .gauge-arc.large svg:first-child {
+      left: -40%;
+      width: 180%;
+    }
+
+    & .gauge-arc.large path {
+      d: path("M 80 8 A 39 39 0 1 1 79.99 8");
+      stroke-width: 7;
+    }
+
+    & .gauge-arc.large .gauge-center {
+      top: 50%;
+    }
+
+    & .overview .metric-value {
+      font-size: 30px;
+    }
+
+    & .metric-label {
+      margin-top: 2px;
+    }
+  }
+
+  & :is(.theme-picker, .refresh-picker, .command, .danger, .primary, .icon-command, .tabs button,
+        .segmented, .segmented button, .section-icon-button, .container-action, .vnc-connect-button) {
+    border-radius: 999px;
+  }
+
+  & :is(.theme-picker, .refresh-picker) {
+    display: flex;
+    align-items: center;
+    border: 1px solid var(--line);
+    padding-inline: 12px;
+    min-height: 36px;
+  }
+
+  & .refresh-controls .refresh-picker {
+    flex: 0 0 auto;
+    max-width: none;
+  }
+
+  & .refresh-picker select {
+    width: auto;
+    background: transparent;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  & .segmented {
+    padding: 3px;
+    gap: 2px;
+    background: var(--theme-input);
+  }
+
+  & :is(.tabs, .segmented) button {
+    background: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+  }
+
+  & :is(.tabs, .segmented) button.active {
+    background: var(--theme-active-bg);
+    color: var(--teal);
+    border-color: var(--theme-active-line);
+    animation: none;
+  }
+
+  & :is(.theme-picker, .refresh-picker):focus-within,
+  & :is(button, .fleet-card):focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: -2px;
+  }
+
+  & :is(.server-topbar-metrics, .disk-row, .process-table, .file-table, .container-table,
+        .service-table, .panel-toolbar, .overview-section, .overview-layout-toolbar, .temperature-table,
+        .compose-form-section, .terminal-surface, .container-logs-panel, .vnc-viewer-shell) {
+    border-radius: 16px;
+    border-color: var(--line-soft);
+  }
+
+  & :is(.profile-form input, .profile-form textarea, .search-input, .path-row input,
+        .file-editor textarea, .compose-form input, .compose-form select, .vnc-service-select) {
+    border-radius: 12px;
+  }
+
+  & .tabs {
+    border-radius: 24px 24px 0 0;
+    padding: 12px;
+    background: rgb(8 16 32 / 18%);
+  }
+
+  & .server-topbar-metrics {
+    background: var(--theme-input);
+  }
+
+  & .server-topbar-title p {
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+
+  & .icon-picker-grid button {
+    background: var(--theme-control);
+    border-radius: 12px;
+    border-color: var(--line);
+  }
+
+  & .icon-picker-grid button:is(:hover, .active) {
+    color: var(--teal);
+    background: var(--theme-active-bg);
+    border-color: var(--theme-active-line);
+  }
+
+  & .icon-color-grid {
+    grid-template-columns: repeat(auto-fit, 28px);
+  }
+
+  & :is(.process-row, .container-row, .service-row, .file-row, .temperature-row).header {
+    background: rgb(7 17 34 / 33%);
+  }
+
+  & :is(.container-app-menu, .update-notice) {
+    background: linear-gradient(145deg, #e0faff16, transparent), rgb(9 17 36 / 90%);
+    backdrop-filter: var(--frost);
+    box-shadow: var(--glass-shadow);
+    border-radius: 16px;
+    border-color: var(--line);
+  }
+
+  & .container-app-grid {
+    grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+  }
+
+  /* Keep artwork at its native CSS size while the glass around it lifts. */
+  & .container-app-card:is(:hover, :focus-within) .container-app-icon {
+    transform: none;
+  }
+
+  & .container-app-card:is(:hover, :focus-within) .container-app-icon:is(.running, .external) {
+    filter: none;
+  }
+
+  & .container-app-card:is(:hover, :focus-within) .container-app-icon-wrap {
+    border-radius: 18px;
+    box-shadow: 0 6px 22px color-mix(in srgb, var(--container-accent) 25%, transparent);
+  }
+
+  & .container-app-icon:not(:has(img)) {
+    border-radius: 18px;
+    background: var(--theme-control);
+    box-shadow: inset 0 1px 1px #fff4;
+  }
+
+  & :is(.container-table, .service-table) {
+    overflow-x: auto;
+  }
+
+  /* A horizontal nudge grows the scroll area of a full-width row. */
+  & :is(.container-row, .service-row):not(.header):hover {
+    transform: none;
+  }
+
+  @media (min-width: 641px) {
+    & .container-row {
+      grid-template-columns: 1fr 1.15fr 0.85fr 218px;
+    }
+
+    & .container-row.with-server {
+      grid-template-columns: 0.8fr 1fr 1.05fr 0.8fr 218px;
+    }
+
+    & .service-row {
+      grid-template-columns: 1fr 0.85fr 0.6fr 1.2fr 158px;
+    }
+  }
+
+  & :is(.fleet-workspace .container-message, .fleet-workspace .empty-state) {
+    padding: 20px;
+  }
+
+  & .fleet-overview > .empty-state {
+    align-self: center;
+    margin-top: 15vh;
+  }
+
+  @media (max-width: 1120px) {
+    & .server-topbar {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    & .server-topbar-controls {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+
+    & .content-grid.with-profile {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    & .profile-panel {
+      position: static;
+      grid-row: 1;
+    }
+  }
+
+  @media (max-width: 980px) {
+    & .app-shell {
+      --gap: 12px;
+      grid-template-rows: auto auto 1fr;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    & .sidebar {
+      position: relative;
+      top: auto;
+      max-height: none;
+    }
+
+    & .sidebar-collapsed .sidebar {
+      display: none;
+    }
+
+    & .server-list {
+      max-height: 172px;
+    }
+  }
+
+  @media (max-width: 760px) {
+    & .server-topbar {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    & .server-topbar-controls {
+      grid-row: auto;
+    }
+
+    & .refresh-controls {
+      flex-wrap: wrap;
+    }
+
+    & .fleet-header > .refresh-controls {
+      justify-content: flex-start;
+    }
+
+    & .vitreus-bar strong {
+      display: none;
+    }
+
+    & .vitreus-switcher {
+      max-width: calc(100% - 365px);
+    }
+  }
+
+  @media (max-width: 480px) {
+    & .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+    }
+
+    & .tabs button {
+      padding-inline: 3px;
+      font-size: 13px;
+      gap: 4px;
+    }
+
+    & .vitreus-bar {
+      padding: 6px 10px;
+      gap: 0;
+    }
+
+    & .vitreus-switcher { display: none; }
+    & .vitreus-bar button { width: 34px; }
+    & .vitreus-bar time small { display: none; }
+    & .vitreus-bar time {
+      margin-left: 3px;
+      font-size: 25px;
+    }
+
+    & .fleet-card {
+      padding: 14px;
+    }
+
+  }
+}
+
+/* On touch screens the icon is the handle. The rest of the card can scroll. */
+:root[data-theme='vitreus'] {
+  & :is(.fleet-card, .fleet-list-item, .container-app-card) {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-user-drag: none;
+  }
+
+  & :is(.fleet-server-icon, .container-app-icon-wrap) {
+    cursor: grab;
+    touch-action: none;
+    -webkit-touch-callout: none;
+  }
+
+  & [data-sorting] {
+    cursor: grabbing;
+  }
+
+  & [data-sorting] > article {
+    pointer-events: none;
+    transform: none;
+  }
+
+  & .app-shell [data-sorting] > article[data-slot] {
+    background: linear-gradient(145deg, var(--theme-active-bg), #09132969);
+    border: 1px dashed color-mix(in srgb, var(--teal) 82%, white 18%);
+    box-shadow: inset 0 0 25px #06233670, 0 0 20px var(--theme-active-line);
+    backdrop-filter: blur(5px);
+  }
+
+  & [data-slot] > * {
+    visibility: hidden;
+  }
+
+  & [data-sorting] > article[data-slot]::after {
+    content: '';
+    display: block;
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 2px solid var(--teal);
+    box-shadow: 0 0 16px var(--theme-active-line), inset 0 0 12px var(--theme-active-line);
+    background: radial-gradient(circle, var(--teal) 0 4px, transparent 5px);
+  }
+
+  & body > article.drag-floating-preview[inert] {
+    cursor: grabbing;
+    transform-origin: center;
+    transition: none;
+    will-change: transform;
+    opacity: 1;
+    background:
+      radial-gradient(ellipse 70% 110% at var(--shine-x) var(--shine-y), #ffffff48, transparent 75%),
+      linear-gradient(122deg, #a1eeff2b, transparent 40%, #aab9ff29 94%),
+      rgb(11 24 49 / 66%);
+    backdrop-filter: saturate(165%) blur(17px);
+    border: 1px solid #dcfcffb3;
+    box-shadow: inset 0 2px 1px #fff9, inset -1px -1px 1px #cbfbff78, inset 0 0 24px #c7ffff38,
+      0 28px 54px -10px #000817a1, 0 6px 18px #010f2770, 0 0 26px var(--theme-active-bg);
+  }
+
+  & .drag-floating-preview::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    opacity: 1;
+    transform: none;
+    background: linear-gradient(117deg, transparent 37%, #fff2 48%, #fff1 50%, transparent 54%)
+      var(--shine-x) 0 / 240% 100%;
+    transition: none;
+    border-radius: inherit;
+  }
+
+  @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+    & body > article.drag-floating-preview[inert],
+    & .app-shell [data-sorting] > article[data-slot] {
+      background: var(--surface);
+      backdrop-filter: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    --spring: cubic-bezier(.2, 1.32, .35, 1);
+
+    & .vitreus-bar {
+      transform-origin: center top;
+      animation: vitreus-unfold 530ms var(--spring);
+    }
+
+    & .vitreus-bar svg {
+      transition: transform 320ms var(--spring);
+    }
+
+    & .vitreus-bar button:hover svg {
+      transform: translateY(-2px) scale(1.12);
+    }
+
+    & :is(.segmented, .tabs) button,
+    & :is(.command, .icon-command, .primary) {
+      transition: transform 260ms var(--spring), background-color 170ms, color 170ms, border-color 170ms;
+    }
+
+    & :is(.fleet-row, .server-row).active {
+      animation: vitreus-select 380ms var(--spring);
+    }
+
+    & button:not(:disabled):active {
+      scale: .95;
+      transition: scale 90ms ease-out;
+    }
+
+    & :is(.fleet-header, .server-topbar, .profile-panel, .sidebar:not([inert])) {
+      transform-origin: center top;
+      animation: vitreus-unfold 450ms var(--spring);
+    }
+
+    & .sidebar:not([inert]) {
+      transform-origin: top left;
+    }
+
+    & .profile-panel {
+      transform-origin: top right;
+    }
+
+    & :is(.fleet-card, .container-app-card):not(.drag-floating-preview) {
+      animation: vitreus-rise 430ms var(--spring) var(--card-delay, 0ms) backwards;
+      transition: transform 360ms var(--spring), box-shadow 210ms, border-color 210ms;
+    }
+
+    & :is(.fleet-card, .container-app-card):hover {
+      transform: translateY(-4px);
+    }
+
+    & .metric-tile[data-high] .gauge-arc::after {
+      animation: vitreus-high 2.4s ease-in-out 3;
+    }
+
+    & .metric-tile .gauge-fill {
+      animation: vitreus-fill 750ms cubic-bezier(.23,.83,.25,1) var(--card-delay, 0ms) backwards;
+    }
+
+    & .fleet-list-track > span {
+      transform-origin: left;
+      animation: vitreus-fill-bar 620ms var(--spring) var(--card-delay, 0ms) backwards;
+    }
+
+    & :is(.service-help-modal, .compose-modal, .temperature-modal, .nethogs-modal, .container-app-menu) {
+      transform-origin: center top;
+      animation: vitreus-unfold 370ms var(--spring);
+    }
+
+    & .container-app-menu {
+      transform-origin: calc(100% - 16px) -12px;
+      animation: vitreus-menu 320ms var(--spring);
+    }
+
+    & [data-sorting] > article[data-slot]::after {
+      animation: vitreus-target 950ms ease-in-out infinite alternate;
+    }
+
+    & body > article.drag-floating-preview[inert] {
+      scale: 1.055;
+      transition: scale 240ms var(--spring);
+      @starting-style {
+        scale: 1;
+      }
+    }
+  }
+}
+
+@keyframes vitreus-unfold {
+  from { transform: translateY(-10px) scale(.91, .72); opacity: .25; }
+}
+
+@keyframes vitreus-rise {
+  from { transform: translateY(19px) scale(.93); opacity: 0; }
+}
+
+@keyframes vitreus-select {
+  from { scale: .93 .86; }
+}
+
+@keyframes vitreus-fill {
+  from { stroke-dasharray: 0 100; }
+}
+
+@keyframes vitreus-fill-bar {
+  from { transform: scaleX(0); }
+}
+
+@keyframes vitreus-target {
+  to { scale: 1.26; opacity: .65; }
+}
+
+:root[data-theme='vitreus'] {
+  & .glass-activity {
+    flex: 0 0 100%;
+    min-width: 0;
+    display: grid;
+    height: 0;
+    opacity: 0;
+    transition: height 310ms cubic-bezier(.2,.85,.22,1), opacity 170ms;
+  }
+
+  & .glass-activity[data-open='true'] {
+    height: min(calc(12px + 36px * var(--reading-count)), 35dvh);
+    opacity: 1;
+  }
+
+  & .glass-activity > div { overflow: hidden; min-height: 0; }
+  & .glass-readings {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    max-height: calc(35dvh - 6px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    border-top: 1px solid var(--line);
+    margin-top: 6px;
+    padding-top: 5px;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  & .glass-readings button {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    gap: 14px;
+    padding-inline: 12px;
+    font-size: inherit;
+    white-space: nowrap;
+  }
+
+  & .glass-readings :is(button > b, [role='status']) {
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+    color: var(--text);
+  }
+
+  & .glass-readings button > b { margin-right: auto; }
+  & .glass-readings [role='status'] { text-align: center; line-height: 36px; }
+  & .glass-readings span b { color: var(--teal); }
+
+  @media (max-width: 760px) {
+    & .vitreus-bar .glass-summary { justify-content: center; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    & .glass-activity, & .gauge-arc.large::after { transition: none; }
+  }
+
+  & .glass-settings {
+    color: var(--text);
+    width: min(360px, 94vw);
+    padding: 0;
+    border: 1px solid var(--rim);
+    border-radius: 26px;
+    background: linear-gradient(135deg, #daf8ff14, transparent 70%), #08132de8;
+    backdrop-filter: var(--frost);
+    box-shadow: var(--glass-shadow);
+  }
+
+  & .glass-settings::backdrop { background: #02071b47; }
+  & .glass-settings form { display: grid; gap: 19px; padding: 20px; }
+  & .glass-settings :is(header, footer, .glass-presets, .glass-colors, label span, .glass-aurora) {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+  }
+
+  & .glass-settings h2 { margin: 0; font-size: 22px; }
+  & .glass-settings label { text-transform: capitalize; font-size: 14px; }
+  & .glass-settings .glass-aurora { justify-content: start; text-transform: none; }
+  & .glass-settings output { color: var(--teal); font-variant-numeric: tabular-nums; }
+  & .glass-settings input[type='range'] { width: 100%; margin: 10px 0 0; padding: 0; cursor: pointer; }
+  & .glass-settings :is(footer, .glass-presets, .glass-colors) button {
+    background: var(--theme-control);
+    width: auto;
+    padding: 0 12px;
+    border-radius: 40px;
+    font-size: 13px;
+  }
+
+  & .glass-settings .glass-presets button { flex: 1; padding: 0 4px; }
+  & .glass-settings .glass-colors button:not(:first-child) { width: 26px; height: 26px; }
+  & .glass-settings button[aria-pressed='true'] { outline: 2px solid var(--teal); outline-offset: 2px; color: var(--text); }
+  & .glass-settings footer .primary { color: var(--bg); background: var(--teal); padding-inline: 24px; }
+
+  & :is(.tabs, .segmented) button.active {
+    overflow: visible;
+    background: transparent;
+    border-color: transparent;
+    isolation: isolate;
+  }
+
+  & :is(.tabs, .segmented) button.active::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border: 1px solid var(--theme-active-line);
+    border-radius: inherit;
+    background: linear-gradient(#e4ffff12, transparent), var(--theme-active-bg);
+    box-shadow: inset 0 1px 1px #ffffff4a, 0 3px 9px #02092226;
+    z-index: -1;
+    pointer-events: none;
+  }
+  & :is(.tabs, .segmented) button.active::after { display: none; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    & :is(.tabs, .segmented) button.active::before { animation: vitreus-slide 370ms cubic-bezier(.23,.9,.32,1); }
+    & .glass-settings[open] { animation: vitreus-unfold 320ms var(--spring); }
+    &[data-aurora] .vitreus-wallpaper::after {
+      content: '';
+      position: absolute;
+      inset: -30%;
+      background: radial-gradient(ellipse at 30% 30%, var(--teal), transparent 45%),
+        radial-gradient(ellipse at 75% 70%, var(--purple), transparent 43%);
+      opacity: calc(.17 * var(--glass-motion));
+      animation: vitreus-aurora 26s ease-in-out infinite alternate;
+    }
+  }
+}
+
+:root[data-theme='vitreus'][data-still] {
+  & .app-shell, & .app-shell *, & .app-shell *::before, & .app-shell *::after, & .drag-floating-preview {
+    animation: none !important;
+    transition: none !important;
+  }
+  & :is(.fleet-card, .container-app-card, .container-app-icon, .vitreus-bar button svg):hover,
+  & .container-app-card:hover .container-app-icon { transform: none; }
+}
+
+@keyframes vitreus-menu {
+  from { opacity: 0; transform: scale(.3, .18); border-radius: 32px; }
+}
+@keyframes vitreus-slide {
+  from { transform: var(--pill-from, none); }
+  52% { transform: var(--pill-mid, none); }
+}
+@keyframes vitreus-aurora {
+  from { transform: translate(-10%, 6%) rotate(-12deg); }
+  to { transform: translate(12%, -8%) rotate(16deg); }
+}
+
+@keyframes vitreus-high { 50% { opacity: .35; } }

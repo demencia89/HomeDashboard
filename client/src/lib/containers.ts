@@ -1,5 +1,6 @@
-import type { ContainerMetric, DockerContainerAction, ServerProfile } from '../types';
+import type { ContainerMetric, ContainerPreferences, DockerContainerAction, ServerProfile } from '../types';
 import { isWebLink as isSafeContainerUrl } from '../../../src/types/external-apps';
+import { removeRecordKey } from './records';
 
 export { isSafeContainerUrl };
 
@@ -65,7 +66,7 @@ export function normalizeContainerIconOverride(value: string): string | undefine
 function normalizeHttpUrl(value: string): string | undefined {
   const trimmed = value.trim();
 
-  if (!trimmed) {
+  if (!trimmed || /^(javascript|data|vbscript|file):/i.test(trimmed)) {
     return undefined;
   }
 
@@ -86,6 +87,46 @@ function normalizeHttpUrl(value: string): string | undefined {
 
 export function containerOverrideKey(serverId: string, containerName: string): string {
   return serverId + ':' + containerName;
+}
+
+export function composeAppKey(serverId: string, container: ContainerMetric): string | undefined {
+  const { composeProject, composeService, composeReplica, composeOneOff } = container;
+  if (!composeProject || !composeService || composeOneOff) return undefined;
+  const replica = composeReplica && composeReplica > 1 ? '/' + composeReplica : '';
+  return serverId + ':compose:' + composeProject + '/' + composeService + replica;
+}
+
+export interface ContainerAppSettings {
+  displayName?: string;
+  url?: string;
+  iconUrl?: string;
+}
+
+export function getContainerAppSettings(preferences: ContainerPreferences, serverId: string, container: ContainerMetric): ContainerAppSettings {
+  const nameKey = containerOverrideKey(serverId, container.name);
+  const key = composeAppKey(serverId, container) ?? nameKey;
+  // Older dashboards saved icons and links under the Docker name.
+  const read = (values: Record<string, string>) => values[key] ?? values[nameKey];
+  return {
+    displayName: read(preferences.nameOverrides)?.trim() || undefined,
+    url: read(preferences.urlOverrides),
+    iconUrl: read(preferences.iconOverrides),
+  };
+}
+
+export function setContainerAppSettings(preferences: ContainerPreferences, serverId: string, container: ContainerMetric, settings: ContainerAppSettings): ContainerPreferences {
+  const nameKey = containerOverrideKey(serverId, container.name);
+  const key = composeAppKey(serverId, container) ?? nameKey;
+  function update(values: Record<string, string>, value?: string) {
+    const current = key === nameKey ? values : removeRecordKey(values, nameKey);
+    return value ? { ...current, [key]: value } : removeRecordKey(current, key);
+  }
+  return {
+    ...preferences,
+    nameOverrides: update(preferences.nameOverrides, settings.displayName?.trim()),
+    urlOverrides: update(preferences.urlOverrides, settings.url),
+    iconOverrides: update(preferences.iconOverrides, settings.iconUrl),
+  };
 }
 
 export function containerIconUrl(overrideIcon?: string): string | undefined {
@@ -114,7 +155,7 @@ export function confirmContainerAction(container: ContainerMetric, action: Docke
     return true;
   }
 
-  const label = action === 'stop' ? 'stop' : 'reset';
+  const label = action;
   const typed = window.prompt('Type "' + container.name + '" to ' + label + ' this container.');
 
   if (typed === null) {
@@ -122,7 +163,7 @@ export function confirmContainerAction(container: ContainerMetric, action: Docke
   }
 
   if (typed !== container.name) {
-    window.alert((action === 'stop' ? 'Stop' : 'Reset') + ' cancelled. Container name did not match.');
+    window.alert((action === 'stop' ? 'Stop' : 'Restart') + ' cancelled. Container name did not match.');
     return false;
   }
 
@@ -138,7 +179,7 @@ export function containerActionPastTense(action: DockerContainerAction): string 
     return 'stopped';
   }
 
-  return 'reset';
+  return 'restarted';
 }
 
 export function containerStateRank(state: ContainerMetric['state']): number {
